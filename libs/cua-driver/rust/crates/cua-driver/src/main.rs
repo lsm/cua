@@ -38,6 +38,8 @@ mod mcp_envelope;
 mod mcp_http;
 mod perception_cli;
 mod platform_main;
+#[cfg(target_os = "macos")]
+mod private_transport;
 mod private_worker;
 mod proxy;
 mod release_channel;
@@ -497,6 +499,11 @@ mod mcp_runtime_selection_tests {
 // ── Entry point ───────────────────────────────────────────────────────────
 
 fn main() -> std::process::ExitCode {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = private_transport::guard() {
+        eprintln!("cua-driver: {error}");
+        return exit_code(64);
+    }
     cua_driver_core::build_info::init(env!("CUA_DRIVER_GIT_SHA"));
     // Helper launches of this executable do no other Driver work.
     if let Some(code) = Platform::early_exit() {
