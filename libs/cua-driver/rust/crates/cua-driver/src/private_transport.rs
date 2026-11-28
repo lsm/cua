@@ -81,6 +81,24 @@ pub fn guard() -> anyhow::Result<()> {
     {
         bail!("invalid inherited stream");
     }
+    // The verified parent must own the other end too, not only launch us:
+    // a stream connected to some other process would let that process speak
+    // through an admitted worker.
+    let mut peer_pid: libc::pid_t = 0;
+    let mut peer_pid_size = std::mem::size_of_val(&peer_pid) as libc::socklen_t;
+    if unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&mut peer_pid as *mut libc::pid_t).cast(),
+            &mut peer_pid_size,
+        )
+    } != 0
+        || peer_pid != parent
+    {
+        bail!("inherited stream peer is not the parent");
+    }
     let stream = unsafe { UnixStream::from_raw_fd(fd) };
     watch(stream.try_clone()?)?;
     *CHANNEL
