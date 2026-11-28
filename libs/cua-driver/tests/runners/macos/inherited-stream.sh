@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Cua AI, Inc.
 set -euo pipefail
+[ "$(ulimit -Sn)" = unlimited ] || [ "$(ulimit -Sn)" -ge 10240 ] || ulimit -Sn 10240 2>/dev/null || ulimit -Sn "$(ulimit -Hn)" 2>/dev/null || true # nofile-limit
 ROOT=$(cd "$(dirname "$0")/../../../../.." && pwd)
 RUN=$(mktemp -d)
 trap 'rm -rf "$RUN"' EXIT
