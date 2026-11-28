@@ -36,6 +36,8 @@ mod history_runtime;
 mod mcp_envelope;
 mod mcp_http;
 mod perception_cli;
+#[cfg(target_os = "macos")]
+mod private_transport;
 mod private_worker;
 mod proxy;
 mod release_channel;
@@ -492,6 +494,10 @@ mod mcp_runtime_selection_tests {
 
 #[cfg(target_os = "macos")]
 fn main() {
+    if let Err(error) = private_transport::guard() {
+        eprintln!("cua-driver: {error}");
+        std::process::exit(64);
+    }
     cua_driver_core::build_info::init(env!("CUA_DRIVER_GIT_SHA"));
     cua_driver_sdk::configure_perception_client_resolver(
         extension_manager::perception_client_resolver(),
@@ -520,7 +526,7 @@ fn main() {
     }
     if let Some(generation) = private_worker::requested_generation() {
         let (initialized_tx, initialized_rx) = std::sync::mpsc::sync_channel(1);
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let code = match private_worker::run(generation, Some(initialized_tx)) {
                 Ok(()) => 0,
                 Err(error) => {
@@ -536,7 +542,10 @@ fn main() {
         if initialized_rx.recv().unwrap_or(false) {
             platform_macos::cursor::overlay::run_on_main_thread();
         }
-        return;
+        // The worker thread exits the process with its own status. Returning
+        // here could exit 0 first, so a failed start would look clean.
+        let _ = worker.join();
+        std::process::exit(70);
     }
     if telemetry::run_cli_completion_worker_if_requested() {
         return;
