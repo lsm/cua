@@ -526,7 +526,7 @@ fn main() {
     }
     if let Some(generation) = private_worker::requested_generation() {
         let (initialized_tx, initialized_rx) = std::sync::mpsc::sync_channel(1);
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let code = match private_worker::run(generation, Some(initialized_tx)) {
                 Ok(()) => 0,
                 Err(error) => {
@@ -542,7 +542,10 @@ fn main() {
         if initialized_rx.recv().unwrap_or(false) {
             platform_macos::cursor::overlay::run_on_main_thread();
         }
-        return;
+        // The worker thread exits the process with its own status. Returning
+        // here could exit 0 first, so a failed start would look clean.
+        let _ = worker.join();
+        std::process::exit(70);
     }
     if telemetry::run_cli_completion_worker_if_requested() {
         return;

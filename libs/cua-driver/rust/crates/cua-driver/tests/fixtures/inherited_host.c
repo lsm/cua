@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Cua AI, Inc.
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -10,15 +11,50 @@
 #include <stdlib.h>
 #include <errno.h>
 
+// A stream whose other end belongs to a helper process, not to this host.
+static int foreign_stream(void) {
+    struct sockaddr_un addr = {0};
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof addr.sun_path, "foreign.sock");
+    int ready[2];
+    if (pipe(ready)) return -1;
+    pid_t peer = fork();
+    if (peer < 0) return -1;
+    if (!peer) {
+        close(ready[0]);
+        int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (listener < 0 || bind(listener, (struct sockaddr *)&addr, sizeof addr) || listen(listener, 1)) _exit(70);
+        if (write(ready[1], "r", 1) != 1) _exit(70);
+        close(ready[1]);
+        int connection = accept(listener, NULL, NULL);
+        char byte;
+        while (connection >= 0 && read(connection, &byte, 1) > 0) {}
+        _exit(0);
+    }
+    close(ready[1]);
+    char byte;
+    if (read(ready[0], &byte, 1) != 1) return -1;
+    close(ready[0]);
+    int stream = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (stream < 0 || connect(stream, (struct sockaddr *)&addr, sizeof addr)) return -1;
+    unlink(addr.sun_path);
+    return stream;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) return 64;
-    int pair[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return 70;
+    int pair[2] = {-1, -1};
+    if (getenv("CUA_FIXTURE_FOREIGN_PEER")) {
+        pair[1] = foreign_stream();
+        if (pair[1] < 0) return 70;
+    } else if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
+        return 70;
+    }
     pid_t child = fork();
     if (child < 0) return 70;
     if (!child) {
         if (dup2(pair[1], 3) < 0) _exit(70);
-        if (pair[0] != 3) close(pair[0]);
+        if (pair[0] >= 0 && pair[0] != 3) close(pair[0]);
         if (pair[1] != 3) close(pair[1]);
         fcntl(3, F_SETFD, 0);
         int null = open("/dev/null", O_RDWR);
@@ -55,7 +91,7 @@ int main(int argc, char **argv) {
         }
         if (done) break;
     }
-    close(pair[0]);
+    if (pair[0] >= 0) close(pair[0]);
     int status;
     if (waitpid(child, &status, 0) < 0) return 70;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 70;

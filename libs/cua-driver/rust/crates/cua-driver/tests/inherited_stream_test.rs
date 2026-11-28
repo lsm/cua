@@ -159,6 +159,12 @@ fn signed_host_owns_the_only_embedded_channel() {
         ),
         (
             fixture.as_str(),
+            private.to_vec(),
+            vec![("CUA_FIXTURE_FOREIGN_PEER", "1")],
+            "inherited stream peer is not the parent",
+        ),
+        (
+            fixture.as_str(),
             vec![
                 "__private-worker",
                 "--generation",
