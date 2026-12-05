@@ -2,11 +2,13 @@
 // Copyright (c) 2026 Cua AI, Inc.
 
 use async_trait::async_trait;
+use cua_driver_contract::WindowObservation;
 use cua_driver_core::{
     protocol::{Content, ToolResult},
     tool::{Tool, ToolDef},
 };
 use serde_json::Value;
+use std::borrow::Borrow;
 use std::sync::Arc;
 
 use super::ToolState;
@@ -53,6 +55,16 @@ fn def() -> &'static ToolDef {
                 "session": cua_driver_core::tool_schema::session_schema(),
                 "pid": { "type": "integer", "description": "Target process ID." },
                 "window_id": { "type": "integer", "description": "Target window ID from list_windows." },
+                "locate": {
+                    "type": "object",
+                    "description": "Find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone.",
+                    "required": ["element_token"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "element_token": { "type": "string", "description": "Full token from the source snapshot." },
+                        "session": { "type": "string", "description": "Session of the source read. Omit if it had no session label." }
+                    }
+                },
                 "query": { "type": "string", "description": "Case-insensitive substring filter; `a|b` matches rows containing either. Returns matching rows plus ancestors, or says `0 of N elements match` when none does; element_index values are not renumbered. Try this before a full read." },
                 "capture_mode": cua_driver_core::capture_mode::capture_mode_schema(),
                 "include_accessibility_tree": {
@@ -631,6 +643,19 @@ impl Tool for GetWindowStateTool {
             (screenshot_resize_scale.is_some() && refreshed.is_none())
                 .then(|| crate::ax::snapshot::AxSnapshot::from_nodes(&[]))
         });
+        let located = tree_result
+            .as_ref()
+            .filter(|_| scope_matched)
+            .and_then(|tree| {
+                let locate = args.get("locate")?;
+                let source = self.state.snapshots.retain_session_element(
+                    pid,
+                    u64::from(window_id),
+                    locate["session"].as_str()?,
+                    locate["element_token"].as_str()?,
+                )?;
+                tree.nodes.iter().position(|node| source.same_element(node))
+            });
         let (snapshot_id, replaced) = match refreshed {
             Some(id) => (Some(id), None),
             None => snapshot_payload
@@ -755,6 +780,9 @@ impl Tool for GetWindowStateTool {
         if let Some(sid) = snapshot_id {
             structured["snapshot_id"] =
                 serde_json::json!(cua_driver_core::element_token::format_snapshot_id(sid));
+        }
+        if let Some(order) = located {
+            structured["located"] = serde_json::json!(order);
         }
         let invalidated: Vec<String> = removed
             .into_iter()
@@ -1204,11 +1232,32 @@ pub(crate) fn build_elements_array_with_token(
 ) -> Vec<serde_json::Value> {
     nodes
         .iter()
-        .filter_map(|node| {
+        .enumerate()
+        .filter_map(|(walk_order, node)| {
             node.element_index?;
-            Some(element_entry(node, snapshot_id))
+            let mut entry = element_entry(node, snapshot_id);
+            entry["walk_order"] = serde_json::json!(walk_order);
+            if !node.scroll_path.is_empty() {
+                entry["scroll_path"] = serde_json::json!(node.scroll_path);
+            }
+            Some(entry)
         })
         .collect()
+}
+
+#[derive(serde::Serialize)]
+struct OrderedObservation<'a> {
+    #[serde(flatten)]
+    row: WindowObservation,
+    walk_order: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scroll_path: Option<&'a [u64]>,
+}
+
+impl Borrow<WindowObservation> for OrderedObservation<'_> {
+    fn borrow(&self) -> &WindowObservation {
+        &self.row
+    }
 }
 
 /// The walk's display-only rows (static text, labels, read-only values) as
@@ -1217,13 +1266,12 @@ pub(crate) fn build_elements_array_with_token(
 /// `verify_state` read text only a display node holds, such as Calculator's
 /// result (#2958) or a label-less AXStaticText whose content lives in AXValue
 /// (#4526).
-pub(crate) fn build_observations(
-    nodes: &[crate::ax::tree::AXNode],
-) -> Vec<cua_driver_contract::WindowObservation> {
+fn build_observations(nodes: &[crate::ax::tree::AXNode]) -> Vec<OrderedObservation<'_>> {
     nodes
         .iter()
-        .filter(|node| node.element_index.is_none())
-        .filter_map(|node| {
+        .enumerate()
+        .filter(|(_, node)| node.element_index.is_none())
+        .filter_map(|(walk_order, node)| {
             let value = node
                 .value_state
                 .clone()
@@ -1237,16 +1285,20 @@ pub(crate) fn build_observations(
                 .or_else(|| node.identifier.clone());
             // An unindexed window or sheet row is kept in the tree for
             // structure; with no text it has nothing to observe.
-            (label.is_some() || value.is_some()).then(|| cua_driver_contract::WindowObservation {
-                role: node.role.clone(),
-                depth: node.depth as u32,
-                label,
-                value,
-                frame: node
-                    .frame
-                    .map(|[x, y, w, h]| cua_driver_contract::ElementFrame { x, y, w, h }),
-                parent_index: node.parent_element_index.map(|index| index as u64),
-                in_web_content: node.in_web_content.then_some(true),
+            (label.is_some() || value.is_some()).then(|| OrderedObservation {
+                row: WindowObservation {
+                    role: node.role.clone(),
+                    depth: node.depth as u32,
+                    label,
+                    value,
+                    frame: node
+                        .frame
+                        .map(|[x, y, w, h]| cua_driver_contract::ElementFrame { x, y, w, h }),
+                    parent_index: node.parent_element_index.map(|index| index as u64),
+                    in_web_content: node.in_web_content.then_some(true),
+                },
+                walk_order,
+                scroll_path: (!node.scroll_path.is_empty()).then_some(node.scroll_path.as_slice()),
             })
         })
         .collect()
@@ -1870,6 +1922,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            scroll_path: vec![],
         }
     }
 
@@ -1935,6 +1988,7 @@ mod tests {
         let mut text = node(None, "AXStaticText", None, 1, Some(0), None, vec![]);
         text.value = Some("\u{200e}6".into());
         text.frame = Some([10.0, 20.0, 30.0, 40.0]);
+        text.scroll_path = vec![1, 3];
         let mut sheet = node(None, "AXSheet", None, 1, Some(0), None, vec![]);
         sheet.title = None;
         let nodes = vec![
@@ -1961,6 +2015,7 @@ mod tests {
                 "role": "AXStaticText",
                 "depth": 1,
                 "walk_order": 1,
+                "scroll_path": [1, 3],
                 "label": "\u{200e}6",
                 "value": "\u{200e}6",
                 "frame": {"x": 10.0, "y": 20.0, "w": 30.0, "h": 40.0},

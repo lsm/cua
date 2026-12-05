@@ -3,7 +3,7 @@
 
 use super::bindings::AXUIElementRef;
 use super::tree::{AXNode, AX_MESSAGING_TIMEOUT_SECONDS};
-use core_foundation::base::{CFRelease, CFRetain, CFTypeRef};
+use core_foundation::base::{CFEqual, CFRelease, CFRetain, CFTypeRef};
 use cua_driver_core::snapshot_store::{SnapshotPayload, SnapshotStore};
 
 /// What a snapshot showed the caller about one element: the attributes that
@@ -56,6 +56,14 @@ pub struct RetainedElement(usize, Option<ObservedIdentity>);
 impl RetainedElement {
     pub fn as_ptr(&self) -> usize {
         self.0
+    }
+
+    /// Compare to an AX object held alive by the caller's fresh walk.
+    pub(crate) fn same_element(&self, node: &AXNode) -> bool {
+        node.element_index.is_some()
+            && self.0 != 0
+            && node.element_ptr != 0
+            && unsafe { CFEqual(self.0 as CFTypeRef, node.element_ptr as CFTypeRef) != 0 }
     }
 
     /// Recheck the identity that the caller observed, without treating mutable
