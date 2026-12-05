@@ -270,7 +270,11 @@ fn window_observation(
     screen: (f64, f64),
     want: &WindowFingerprint,
 ) -> WindowObservation {
-    let windows = crate::windows::all_windows();
+    let mut windows = crate::windows::all_windows();
+    let transient = !windows.iter().any(|w| w.window_id == window_id);
+    if transient {
+        windows = crate::windows::on_screen_windows_any_layer();
+    }
     let Some(info) = windows.iter().find(|w| w.window_id == window_id) else {
         return WindowObservation {
             exists: false,
@@ -285,9 +289,17 @@ fn window_observation(
     let b = &info.bounds;
     // `z_index` grows toward the front (the frontmost window has the highest
     // value), so the window at the point is the one with the largest z_index.
+    let own_pid = std::process::id() as i32;
     let front = windows
         .iter()
-        .filter(|w| w.layer == 0 && w.is_on_screen)
+        .filter(|w| {
+            w.is_on_screen
+                && if transient {
+                    w.pid != own_pid
+                } else {
+                    w.layer == 0
+                }
+        })
         .filter(|w| {
             Rect::new(w.bounds.x, w.bounds.y, w.bounds.width, w.bounds.height)
                 .contains(screen.0, screen.1)

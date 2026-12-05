@@ -603,9 +603,7 @@ unsafe fn top_level_candidate(child: AXUIElementRef) -> TopLevelCandidate {
     let [role, subrole, identifier] =
         copy_string_attrs(child, ["AXRole", "AXSubrole", "AXIdentifier"]);
     let role = role.unwrap_or_default();
-    // Match AX window element → CGWindowID via private SPI. Only windows and
-    // sheets carry one, so skip the round-trip elsewhere.
-    let ax_window_id = if matches!(role.as_str(), "AXWindow" | "AXSheet") {
+    let ax_window_id = if super::window_scope::is_window_surface(&role) || role == "AXSheet" {
         ax_get_window_id(child)
     } else {
         None
@@ -653,7 +651,7 @@ fn collapse_layout_container(
 fn keeps_row(role: &str, is_actionable: bool, has_content: bool, has_help: bool) -> bool {
     is_actionable
         || has_content
-        || role == "AXWindow"
+        || super::window_scope::is_window_surface(role)
         || role == "AXSheet"
         || (has_help && is_layout_container(role))
 }
