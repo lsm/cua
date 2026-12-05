@@ -14,6 +14,10 @@
 
 use crate::windows::WindowOwner;
 
+pub(super) fn is_window_surface(role: &str) -> bool {
+    matches!(role, "AXWindow" | "AXPopover")
+}
+
 /// What the requested `window_id` turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowScope {
@@ -59,8 +63,7 @@ pub struct TopLevelCandidate {
     /// report `AXStandardWindow` rather than a dialog subrole, but identify
     /// themselves as `open-panel` / `save-panel`.
     pub identifier: Option<String>,
-    /// `_AXUIElementGetWindow` result, when the SPI resolved one. Only read
-    /// for `AXWindow` and `AXSheet` roles.
+    /// Native window id for an AX window, popover, or sheet.
     pub ax_window_id: Option<u32>,
 }
 
@@ -137,14 +140,17 @@ pub fn decide_window_scope<F>(
 where
     F: FnOnce() -> WindowOwner,
 {
-    let matched: Vec<usize> = candidates
+    let mut matched: Vec<usize> = candidates
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            matches!(c.role.as_str(), "AXWindow" | "AXSheet") && c.ax_window_id == Some(requested)
+            (is_window_surface(&c.role) || c.role == "AXSheet") && c.ax_window_id == Some(requested)
         })
         .map(|(i, _)| i)
         .collect();
+    if matched.iter().any(|&i| candidates[i].role == "AXWindow") {
+        matched.retain(|&i| candidates[i].role != "AXPopover");
+    }
 
     if matched.is_empty() {
         // Nothing claims the id. Ask WindowServer *why*: a fabricated/stale id
@@ -170,9 +176,12 @@ where
     // menu navigation with no replacement path. Keeping other non-window
     // children is also what `browser/consent_ui.rs` relies on to reach a
     // top-level `AXSheet` consent prompt.
-    // A sheet's own id walks the sheet alone: it hangs off its parent window,
-    // and nothing else at the top level belongs to it.
-    if matched.iter().any(|&i| candidates[i].role == "AXSheet") {
+    // A directly addressed sheet or popover has its own surface. Other
+    // top-level elements such as the menu bar do not belong to it.
+    if matched
+        .iter()
+        .any(|&i| matches!(candidates[i].role.as_str(), "AXSheet" | "AXPopover"))
+    {
         return ScopeDecision {
             scope: WindowScope::Matched,
             walk: matched,
@@ -183,7 +192,7 @@ where
         .iter()
         .enumerate()
         .filter(|(i, c)| {
-            (c.role != "AXWindow" || matched.contains(i))
+            (!is_window_surface(&c.role) || matched.contains(i))
                 && !(dialog_scope && c.role == "AXMenuBar")
         })
         .map(|(i, _)| i)
@@ -311,6 +320,18 @@ mod tests {
             (scope.scope, scope.walk, element, pixel),
             (WindowScope::Matched, vec![2], execute.clone(), execute)
         );
+        facts.window_server = WindowServerOwnership::ForeignPid { owner_pid: 43 };
+        for action in [
+            BackgroundAction::AxSemantic,
+            BackgroundAction::WindowPointer,
+        ] {
+            let BackgroundInputDecision::Refuse(refusal) =
+                decide_background_input(target, &facts, action)
+            else {
+                panic!("a foreign owner must refuse {action:?}");
+            };
+            assert_eq!(refusal.code, "owner_pid_mismatch");
+        }
     }
 
     #[test]

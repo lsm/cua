@@ -10,7 +10,7 @@
 //! top-level keyboard destinations, and addressed-element ancestry. All reads are
 //! bounded and fail closed — an unreadable fact never unlocks a route.
 
-use core_foundation::base::{CFRelease, CFTypeRef};
+use core_foundation::base::{CFRelease, CFRetain, CFTypeRef};
 use cua_driver_core::background_input::{
     BackgroundTargetFacts, ElementAncestry, WindowServerOwnership,
 };
@@ -21,7 +21,7 @@ use super::bindings::{
     focused_element_of_pid, AXUIElementCreateApplication, AXUIElementRef,
 };
 use super::snapshot::RetainedElement;
-use crate::windows::{describe_window, resolve_window_owner, WindowOwner};
+use crate::windows::describe_window;
 
 /// Bounded `AXParent` ascent used when an element does not expose `AXWindow`.
 const MAX_ANCESTRY_DEPTH: usize = 40;
@@ -55,6 +55,13 @@ pub unsafe fn element_window_id(element: AXUIElementRef) -> Option<AxWindowId> {
         let mut window_id = owning_window_id(window);
         if has_sheet(window) {
             window_id = nearest_window_ancestor(element).or(window_id);
+        } else if let Some(child_id) =
+            ax_get_window_id(element).filter(|&id| window_id.is_some_and(|window| !window.is(id)))
+        {
+            // AXWindow can name the host window when the element is in a
+            // distinct child. Confirm the child's id through AX ancestry.
+            CFRelease(window as CFTypeRef);
+            return nearest_window_ancestor(element).filter(|window| window.is(child_id));
         }
         CFRelease(window as CFTypeRef);
         if window_id.is_some() {
@@ -78,38 +85,33 @@ unsafe fn has_sheet(window: AXUIElementRef) -> bool {
     found
 }
 
-/// Ascend `AXParent` from `element` to the nearest window or sheet and map it.
+/// Ascend `AXParent` to the nearest native window, popover, or sheet.
 ///
 /// # Safety
-///
-/// `element` must be a valid `AXUIElementRef`.
-unsafe fn nearest_window_ancestor(element: AXUIElementRef) -> Option<AxWindowId> {
-    let mut current: AXUIElementRef = element;
-    let mut owned = false;
-    let mut resolved = None;
+/// `element` must be valid. The caller releases the returned reference.
+pub(super) unsafe fn copy_window_ancestor(element: AXUIElementRef) -> Option<AXUIElementRef> {
+    CFRetain(element as CFTypeRef);
+    let mut current = element;
     for _ in 0..MAX_ANCESTRY_DEPTH {
         match copy_string_attr(current, "AXRole").as_deref() {
-            Some("AXWindow") | Some("AXSheet") => {
-                resolved = owning_window_id(current);
-                break;
-            }
+            Some("AXWindow") | Some("AXSheet") => return Some(current),
+            Some("AXPopover") if ax_get_window_id(current).is_some() => return Some(current),
             Some("AXApplication") | None => break,
             _ => {}
         }
         let parent = copy_element_attr(current, "AXParent");
-        if owned {
-            CFRelease(current as CFTypeRef);
-        }
-        {
-            let parent = parent?;
-            current = parent;
-            owned = true;
-        }
-    }
-    if owned {
         CFRelease(current as CFTypeRef);
+        current = parent?;
     }
-    resolved
+    CFRelease(current as CFTypeRef);
+    None
+}
+
+unsafe fn nearest_window_ancestor(element: AXUIElementRef) -> Option<AxWindowId> {
+    let surface = copy_window_ancestor(element)?;
+    let ids = owning_window_id(surface);
+    CFRelease(surface as CFTypeRef);
+    ids
 }
 
 /// Decide an addressed element's ancestry from what was read about it.
@@ -531,9 +533,10 @@ fn blocked_by_sheet<E>(
             return Some(false);
         }
         let Some(next) = parent(current) else {
-            // A context or Catalyst menu has no parent and draws above every
-            // window, so no sheet can cover it.
-            return (current_role == "AXMenu" && absent(current, "AXParent")).then_some(false);
+            // A detached menu or popover has no ancestor sheet.
+            return (matches!(current_role.as_str(), "AXMenu" | "AXPopover")
+                && absent(current, "AXParent"))
+            .then_some(false);
         };
         if ancestry.iter().any(|a| same(a, &next)) {
             return None;
@@ -694,12 +697,13 @@ pub fn gather_background_facts(
     window_id: u32,
     element_ptr: Option<usize>,
 ) -> BackgroundTargetFacts {
-    let window_server = match resolve_window_owner(pid, window_id) {
-        WindowOwner::SamePid => WindowServerOwnership::SamePid,
-        WindowOwner::Unknown => WindowServerOwnership::NotFound,
-        WindowOwner::ForeignPid { owner_pid, .. } => {
-            WindowServerOwnership::ForeignPid { owner_pid }
-        }
+    let window = describe_window(window_id);
+    let window_server = match &window {
+        Some(window) if window.pid == pid => WindowServerOwnership::SamePid,
+        Some(window) => WindowServerOwnership::ForeignPid {
+            owner_pid: window.pid,
+        },
+        None => WindowServerOwnership::NotFound,
     };
 
     // SAFETY: the application element is created and released here; window
@@ -759,7 +763,17 @@ pub fn gather_background_facts(
     BackgroundTargetFacts {
         window_server,
         ax_window_present: target.is_some(),
-        target_minimized: target.and_then(|record| record.minimized),
+        // Popovers need not expose AXMinimized. An exact transient surface
+        // that WindowServer reports as visible cannot be minimized.
+        target_minimized: target.and_then(|record| {
+            record.minimized.or_else(|| {
+                (record.window_id == window_id
+                    && window
+                        .as_ref()
+                        .is_some_and(|w| w.is_visible_transient_of(pid)))
+                .then_some(false)
+            })
+        }),
         app_hidden,
         competing_keyboard_destinations,
         element: element.unwrap_or(ElementAncestry::NotAddressed),
