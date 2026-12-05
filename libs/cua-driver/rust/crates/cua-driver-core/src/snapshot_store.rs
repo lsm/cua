@@ -964,6 +964,27 @@ impl<S: SnapshotPayload> SnapshotStore<S> {
         }
     }
 
+    /// Retain a full token's element only while its source session and window still own it.
+    pub fn retain_session_element(
+        &self,
+        pid: i32,
+        window_id: u64,
+        session: &str,
+        token: &str,
+    ) -> Option<S::Element> {
+        let (snapshot_id, index) = parse_token(token)?;
+        self.inner
+            .lock()
+            .unwrap()
+            .lane(pid)
+            .iter()
+            .find(|snapshot| {
+                snapshot.id == snapshot_id && snapshot.is_for(Some(session), window_id)
+            })?
+            .payload
+            .retain(index)
+    }
+
     pub fn resolve(
         &self,
         pid: i32,
@@ -1869,6 +1890,10 @@ mod tests {
             invalidated.is_empty(),
             "b's read must not retire a's snapshot: {invalidated:?}"
         );
+        let token = token_for(mine, 2);
+        assert_eq!(cache.retain_session_element(10, 100, "a", &token), Some(3));
+        assert_eq!(cache.retain_session_element(10, 100, "b", &token), None);
+        assert_eq!(cache.retain_session_element(10, 101, "a", &token), None);
         assert!(matches!(
             cache
                 .resolve(10, &as_session(token_for(mine, 2), "a"))

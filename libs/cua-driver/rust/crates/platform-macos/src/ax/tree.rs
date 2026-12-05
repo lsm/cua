@@ -111,6 +111,8 @@ pub struct AXNode {
     /// This trust marker is independent of actionable ancestry because
     /// AXWebArea is commonly non-actionable and therefore has no element index.
     pub in_web_content: bool,
+    /// Walk-local ids of scrollable ancestors, with the outermost first.
+    pub scroll_path: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -455,6 +457,7 @@ fn walk_tree_with_web_content(
         }
 
         // Walk each top-level child at depth 0.
+        let mut next_scroll_id = 0;
         let shares = SiblingShares::reserve(&mut budget, false, walk_these.len());
         for (position, child) in walk_these.into_iter().enumerate() {
             budget.release(shares.of(position));
@@ -464,6 +467,8 @@ fn walk_tree_with_web_content(
                 0,
                 None,
                 false,
+                &[],
+                &mut next_scroll_id,
                 &mut nodes,
                 &mut lines,
                 &mut index_counter,
@@ -699,6 +704,8 @@ unsafe fn walk_element(
     walk_depth: usize,
     parent_index: Option<usize>,
     in_web_content: bool,
+    scroll_path: &[u64],
+    next_scroll_id: &mut u64,
     nodes: &mut Vec<AXNode>,
     lines: &mut Vec<(usize, String)>,
     counter: &mut usize,
@@ -732,6 +739,17 @@ unsafe fn walk_element(
     if in_web_content && !include_web_content {
         return;
     }
+    let extended_path;
+    let child_scroll_path = if matches!(
+        role.as_str(),
+        "AXScrollArea" | "AXList" | "AXTable" | "AXOutline"
+    ) {
+        extended_path = [scroll_path, &[*next_scroll_id]].concat();
+        *next_scroll_id += 1;
+        extended_path.as_slice()
+    } else {
+        scroll_path
+    };
 
     // Keep AXTitle and AXDescription SEPARATE so that the tree format matches
     // the Swift reference: title → "title", description → (description).
@@ -771,6 +789,8 @@ unsafe fn walk_element(
                 walk_depth,
                 parent_index,
                 in_web_content,
+                child_scroll_path,
+                next_scroll_id,
                 nodes,
                 lines,
                 counter,
@@ -846,6 +866,8 @@ unsafe fn walk_element(
                 child_walk_depth,
                 parent_index,
                 in_web_content,
+                child_scroll_path,
+                next_scroll_id,
                 nodes,
                 lines,
                 counter,
@@ -929,6 +951,7 @@ unsafe fn walk_element(
             selected: control_state.selected,
             url: control_state.url.clone(),
             in_web_content,
+            scroll_path: scroll_path.to_vec(),
         }
     } else {
         AXNode {
@@ -967,6 +990,7 @@ unsafe fn walk_element(
             selected: control_state.selected,
             url: control_state.url.clone(),
             in_web_content,
+            scroll_path: scroll_path.to_vec(),
         }
     };
 
@@ -1004,6 +1028,8 @@ unsafe fn walk_element(
             child_walk_depth(&role, walk_depth),
             next_parent,
             in_web_content,
+            child_scroll_path,
+            next_scroll_id,
             nodes,
             lines,
             counter,
@@ -1437,6 +1463,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            scroll_path: vec![],
         };
         assert_eq!(
             format_node_line(&node),
@@ -1480,6 +1507,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            scroll_path: vec![],
         };
         assert_eq!(
             format_node_line(&node),
@@ -1517,6 +1545,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            scroll_path: vec![],
         };
         let rendered = format_node_line(&node);
         assert_eq!(rendered.lines().count(), 1, "{rendered}");
