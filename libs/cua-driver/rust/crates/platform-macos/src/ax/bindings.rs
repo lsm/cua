@@ -63,6 +63,7 @@ pub const kAXValueIllegalType: AXValueType = 1_000;
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     pub fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    pub fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut libc::pid_t) -> AXError;
     pub fn AXUIElementCopyAttributeValue(
         element: AXUIElementRef,
         attribute: CFStringRef,
@@ -134,9 +135,14 @@ pub unsafe fn element_at_screen_position(pid: i32, x: f64, y: f64) -> Option<AXU
     if application.is_null() {
         return None;
     }
-    let mut element = std::ptr::null_mut();
-    let error = AXUIElementCopyElementAtPosition(application, x as f32, y as f32, &mut element);
+    let element = copy_element_at_position(application, x, y);
     CFRelease(application as CFTypeRef);
+    element
+}
+
+unsafe fn copy_element_at_position(app: AXUIElementRef, x: f64, y: f64) -> Option<AXUIElementRef> {
+    let mut element = std::ptr::null_mut();
+    let error = AXUIElementCopyElementAtPosition(app, x as f32, y as f32, &mut element);
     (error == kAXErrorSuccess && !element.is_null()).then_some(element)
 }
 
@@ -1190,7 +1196,9 @@ pub unsafe fn copy_ax_window_by_remote_token(pid: i32, window_id: u32) -> Option
             continue;
         }
         AXUIElementSetMessagingTimeout(element, REMOTE_TOKEN_CANDIDATE_TIMEOUT_SECONDS);
-        if copy_string_attr(element, "AXRole").as_deref() == Some("AXWindow")
+        if copy_string_attr(element, "AXRole")
+            .as_deref()
+            .is_some_and(super::window_scope::is_window_surface)
             && ax_get_window_id(element) == Some(window_id)
         {
             // The snapshot walk reads the whole subtree through this element;
@@ -1202,6 +1210,42 @@ pub unsafe fn copy_ax_window_by_remote_token(pid: i32, window_id: u32) -> Option
         CFRelease(element as CFTypeRef);
     }
     None
+}
+
+/// A visible child may be omitted from AXWindows. Use the owner application's
+/// focus or an AX hit to find its root. A point is only a discovery hint.
+unsafe fn copy_visible_transient_ax_window(
+    app: AXUIElementRef,
+    pid: i32,
+    window: &crate::windows::WindowDescription,
+) -> Option<AXUIElementRef> {
+    let exact = |element: AXUIElementRef| {
+        let mut owner = 0;
+        AXUIElementGetPid(element, &mut owner) == kAXErrorSuccess
+            && owner == pid
+            && ax_get_window_id(element) == Some(window.window_id)
+            && copy_string_attr(element, "AXRole")
+                .as_deref()
+                .is_some_and(super::window_scope::is_window_surface)
+    };
+    if let Some(focused) = copy_element_attr(app, "AXFocusedWindow") {
+        if exact(focused) {
+            return Some(focused);
+        }
+        CFRelease(focused as CFTypeRef);
+    }
+    let b = &window.bounds;
+    if let Some(hit) = copy_element_at_position(app, b.x + b.width / 2.0, b.y + b.height / 2.0) {
+        let surface = super::exact_target::copy_window_ancestor(hit);
+        CFRelease(hit as CFTypeRef);
+        if let Some(surface) = surface {
+            if exact(surface) {
+                return Some(surface);
+            }
+            CFRelease(surface as CFTypeRef);
+        }
+    }
+    copy_ax_window_by_remote_token(pid, window.window_id)
 }
 
 /// Whether to run the remote-token probe for a window `AXWindows` omitted.
@@ -1267,6 +1311,12 @@ pub unsafe fn copy_ax_windows_including_or_error(
         crate::windows::window_space_view_by_id(window_id)
     }) {
         windows.extend(copy_ax_window_by_remote_token(pid, window_id));
+    } else if !listed {
+        if let Some(window) = crate::windows::describe_window(window_id)
+            .filter(|window| window.is_visible_transient_of(pid))
+        {
+            windows.extend(copy_visible_transient_ax_window(app, pid, &window));
+        }
     }
     (windows, error)
 }

@@ -318,9 +318,8 @@ pub(crate) fn prefer_layer0(windows: &mut Vec<WindowInfo>) {
 /// Enumerate windows on every CGWindow layer, including the accessory layers
 /// (`layer != 0`) that [`all_windows`] hides.
 ///
-/// Only used to answer "does this CGWindowID exist, and who owns it?" — the
-/// question `list_windows` must NOT answer, because surfacing tooltips,
-/// popovers, the Dock and every NSMenu window would swamp callers. Keeping the
+/// Used for exact-window lookups. Listing these all by default would surface
+/// tooltips, popovers, the Dock and every NSMenu. Keeping the
 /// layer filter on enumeration and off identity lookup is what lets
 /// `get_window_state` tell "no such window" apart from "exists, but is not a
 /// layer-0 window" (issue #2237).
@@ -356,6 +355,18 @@ pub(crate) struct WindowDescription {
     pub(crate) is_on_screen: bool,
     /// `kCGWindowAlpha`: 0 is fully transparent.
     pub(crate) alpha: f64,
+}
+
+impl WindowDescription {
+    pub(crate) fn is_visible_transient_of(&self, pid: i32) -> bool {
+        self.pid == pid
+            && self.is_on_screen
+            && self.alpha > 0.0
+            && self.bounds.width >= 2.0
+            && self.bounds.height >= 2.0
+            && (self.layer != 0
+                || crate::input::skylight::window_parent_id(self.window_id).is_some())
+    }
 }
 
 /// Parse one CGWindowList description dictionary.
