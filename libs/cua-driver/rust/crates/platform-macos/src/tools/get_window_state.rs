@@ -1921,6 +1921,10 @@ mod tests {
             vec![0, 1, 2],
             "ordering must match DFS / element_index assignment"
         );
+        let walk_order: Vec<_> = elements.iter().map(|e| e["walk_order"].clone()).collect();
+        assert_eq!(walk_order, [0, 2, 3].map(serde_json::Value::from));
+        let observations = serde_json::to_value(build_observations(&nodes)).unwrap();
+        assert_eq!(observations[0]["walk_order"], 1);
     }
 
     #[test]
@@ -1956,6 +1960,7 @@ mod tests {
             serde_json::json!({
                 "role": "AXStaticText",
                 "depth": 1,
+                "walk_order": 1,
                 "label": "\u{200e}6",
                 "value": "\u{200e}6",
                 "frame": {"x": 10.0, "y": 20.0, "w": 30.0, "h": 40.0},
