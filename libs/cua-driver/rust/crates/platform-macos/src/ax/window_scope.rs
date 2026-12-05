@@ -274,6 +274,46 @@ mod tests {
     }
 
     #[test]
+    fn an_owned_popover_can_be_read_and_clicked_at_its_own_address() {
+        use cua_driver_core::background_input::{
+            decide_background_input, BackgroundAction, BackgroundInputDecision,
+            BackgroundTargetFacts, ElementAncestry, ExactWindowTarget, TargetBoundVerification,
+            WindowServerOwnership,
+        };
+
+        let (parent, popover) = (7, 70);
+        let candidates = [
+            TopLevelCandidate::new("AXMenuBar", None),
+            TopLevelCandidate::new("AXWindow", Some(parent)),
+            TopLevelCandidate::new("AXPopover", Some(popover)),
+        ];
+        let scope = decide_window_scope(&candidates, popover, None, || WindowOwner::SamePid);
+        let target = ExactWindowTarget {
+            pid: 42,
+            window_id: popover,
+        };
+        let mut facts = BackgroundTargetFacts {
+            window_server: WindowServerOwnership::SamePid,
+            ax_window_present: scope.scope.is_matched(),
+            target_minimized: Some(false),
+            app_hidden: Some(false),
+            competing_keyboard_destinations: 0,
+            element: ElementAncestry::ProvenDescendant,
+            screen_locked: false,
+        };
+        let element = decide_background_input(target, &facts, BackgroundAction::AxSemantic);
+        facts.element = ElementAncestry::NotAddressed;
+        let pixel = decide_background_input(target, &facts, BackgroundAction::WindowPointer);
+        let execute = BackgroundInputDecision::Execute {
+            verification: TargetBoundVerification { window_id: popover },
+        };
+        assert_eq!(
+            (scope.scope, scope.walk, element, pixel),
+            (WindowScope::Matched, vec![2], execute.clone(), execute)
+        );
+    }
+
+    #[test]
     fn an_ax_windows_read_error_survives_the_scope_decision() {
         let candidates = [TopLevelCandidate::new("AXMenuBar", None)];
         let d = decide_window_scope(
