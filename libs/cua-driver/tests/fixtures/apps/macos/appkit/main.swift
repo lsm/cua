@@ -1284,15 +1284,7 @@ struct CuaAppKitHarness {
             ])
         }
         var matrixWindows: BringToFrontMatrixWindows?
-        let environment = ProcessInfo.processInfo.environment
-        if let trigger = environment["CUA_HARNESS_SECONDARY_WINDOW_TRIGGER"] {
-            Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
-                guard FileManager.default.fileExists(atPath: trigger) else { return }
-                timer.invalidate()
-                matrixWindows = BringToFrontMatrixWindows(parent: controller.window, mode: "two-windows")
-                writeBringToFrontWindowReport(main: controller.window, matrix: matrixWindows)
-            }
-        } else if let mode = environment["CUA_HARNESS_BRING_TO_FRONT_MODE"] {
+        if let mode = ProcessInfo.processInfo.environment["CUA_HARNESS_BRING_TO_FRONT_MODE"] {
             matrixWindows = BringToFrontMatrixWindows(parent: controller.window, mode: mode)
         }
         app.activate(ignoringOtherApps: true)

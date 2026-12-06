@@ -623,13 +623,22 @@ fn raise_focused_window_of_pid_here(pid: i32) -> bool {
 ///
 /// When `pid` is this process, the raise runs on the AppKit main queue.
 pub fn raise_exact_window_of_pid(pid: i32, window_id: u32) -> bool {
+    raise_exact_window(pid, window_id, false)
+}
+
+/// Raise an exact window for persistent foreground activation.
+pub(crate) fn raise_exact_window_across_spaces(pid: i32, window_id: u32) -> bool {
+    raise_exact_window(pid, window_id, true)
+}
+
+fn raise_exact_window(pid: i32, window_id: u32, allow_off_space: bool) -> bool {
     super::main_thread::run_ax_mutation(pid, OWN_WINDOW_RAISE_TIMEOUT, move || {
-        raise_exact_window_of_pid_here(pid, window_id)
+        raise_exact_window_of_pid_here(pid, window_id, allow_off_space)
     })
     .unwrap_or(false)
 }
 
-fn raise_exact_window_of_pid_here(pid: i32, window_id: u32) -> bool {
+fn raise_exact_window_of_pid_here(pid: i32, window_id: u32, allow_off_space: bool) -> bool {
     unsafe {
         let app = AXUIElementCreateApplication(pid);
         if app.is_null() {
@@ -644,15 +653,36 @@ fn raise_exact_window_of_pid_here(pid: i32, window_id: u32) -> bool {
             }
         }
         CFRelease(app as CFTypeRef);
-        let Some(target) = target else {
-            return false;
-        };
-        let raised = perform_action(target, "AXRaise") == kAXErrorSuccess;
-        let main = set_bool_attr_true(target, "AXMain") == kAXErrorSuccess;
-        let focused = set_bool_attr_true(target, "AXFocused") == kAXErrorSuccess;
-        CFRelease(target as CFTypeRef);
-        raised || main || focused
+        request_window_raise(
+            target,
+            allow_off_space,
+            || {
+                if should_probe_off_space_window(false, || {
+                    crate::windows::window_space_view_by_id(window_id)
+                }) {
+                    copy_ax_window_by_remote_token(pid, window_id)
+                } else {
+                    None
+                }
+            },
+            |target| {
+                let raised = perform_action(target, "AXRaise") == kAXErrorSuccess;
+                let main = set_bool_attr_true(target, "AXMain") == kAXErrorSuccess;
+                let focused = set_bool_attr_true(target, "AXFocused") == kAXErrorSuccess;
+                CFRelease(target as CFTypeRef);
+                raised || main || focused
+            },
+        )
     }
+}
+
+fn request_window_raise<T>(
+    listed: Option<T>,
+    _allow_off_space: bool,
+    _resolve_unlisted: impl FnOnce() -> Option<T>,
+    raise: impl FnOnce(T) -> bool,
+) -> bool {
+    listed.is_some_and(raise)
 }
 
 /// The CGWindowID of the window that holds `pid`'s focused UI element
@@ -1277,6 +1307,40 @@ mod tests {
 
     use crate::windows::WindowSpaceView;
     use core_foundation::{boolean::CFBoolean, number::CFNumber};
+
+    #[test]
+    fn exact_window_raise_can_follow_a_sibling_to_another_space() {
+        let app_windows = [(21, 1), (37, 2)];
+        for (target_id, allow_off_space, expected) in [
+            (21, true, (true, 1, false)),
+            (37, false, (false, 1, false)),
+            (37, true, (true, 2, true)),
+        ] {
+            let mut active_space = 1;
+            let mut looked_up_off_space = false;
+            let listed = app_windows
+                .into_iter()
+                .find(|&(id, space)| id == target_id && space == active_space);
+            let raised = request_window_raise(
+                listed,
+                allow_off_space,
+                || {
+                    looked_up_off_space = true;
+                    app_windows.into_iter().find(|&(id, _)| id == target_id)
+                },
+                |(id, space)| {
+                    assert_eq!(id, target_id);
+                    active_space = space;
+                    true
+                },
+            );
+            assert_eq!(
+                (raised, active_space, looked_up_off_space),
+                expected,
+                "window {target_id}, persistent activation: {allow_off_space}"
+            );
+        }
+    }
 
     /// Window 70 is a child of window 7; 71 is a child of 70.
     fn parent_of(window: u32) -> Option<u32> {
