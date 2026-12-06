@@ -626,7 +626,8 @@ pub fn raise_exact_window_of_pid(pid: i32, window_id: u32) -> bool {
     raise_exact_window(pid, window_id, false)
 }
 
-/// Raise an exact window for persistent foreground activation.
+/// Raise an exact window for persistent foreground activation, even when
+/// AXWindows omits the target on another Space.
 pub(crate) fn raise_exact_window_across_spaces(pid: i32, window_id: u32) -> bool {
     raise_exact_window(pid, window_id, true)
 }
@@ -678,11 +679,16 @@ fn raise_exact_window_of_pid_here(pid: i32, window_id: u32, allow_off_space: boo
 
 fn request_window_raise<T>(
     listed: Option<T>,
-    _allow_off_space: bool,
-    _resolve_unlisted: impl FnOnce() -> Option<T>,
+    allow_off_space: bool,
+    resolve_unlisted: impl FnOnce() -> Option<T>,
     raise: impl FnOnce(T) -> bool,
 ) -> bool {
-    listed.is_some_and(raise)
+    let target = if allow_off_space {
+        listed.or_else(resolve_unlisted)
+    } else {
+        listed
+    };
+    target.is_some_and(raise)
 }
 
 /// The CGWindowID of the window that holds `pid`'s focused UI element
