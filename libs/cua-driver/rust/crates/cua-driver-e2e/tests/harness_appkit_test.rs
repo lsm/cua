@@ -1079,13 +1079,17 @@ fn harness_appkit_locates_a_snapshot_element_after_an_insertion() {
                 reply
             };
             let scroller = |snapshot: &ToolResponse| {
-                let token = element_token_by_id(snapshot, "scroll-tall");
                 snapshot.structured()["elements"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|row| row["element_token"] == token)
-                    .unwrap()
+                    .find(|row| {
+                        row["role"] == "AXTextArea"
+                            && row["value"]
+                                .as_str()
+                                .is_some_and(|value| value.starts_with("SCROLL_TOP_MARKER_v1"))
+                    })
+                    .expect("snapshot contains the fixture's scrollable text area")
                     .clone()
             };
             let source = read(driver, "snapshot-source", None);
