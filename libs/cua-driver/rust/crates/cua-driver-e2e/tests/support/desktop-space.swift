@@ -55,7 +55,7 @@ func perform(_ action: String, on element: AXUIElement) throws {
     guard result == .success else { throw SetupError("\(action) failed: \(result.rawValue)") }
 }
 
-func inMissionControl(closesOnAction: Bool = false, _ work: (AXUIElement) throws -> Void) throws {
+func inMissionControl(_ work: (AXUIElement) throws -> Void) throws {
     guard AXIsProcessTrusted() else { throw SetupError("fixture helper requires Accessibility") }
     guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
         throw SetupError("Dock missing")
@@ -68,23 +68,44 @@ func inMissionControl(closesOnAction: Bool = false, _ work: (AXUIElement) throws
         child(app, "mc").flatMap { child($0, "mc.display") }.flatMap { child($0, "mc.spaces") }
     }
     try work(spaces)
-    if !closesOnAction { try toggleMissionControl() }
+    try toggleMissionControl()
     _ = try waitFor("Mission Control did not close") { child(app, "mc") == nil ? true : nil }
 }
 
-func select(_ id: UInt64, action: String = "AXPress") throws {
+func select(_ id: UInt64) throws {
+    let layout = try display()
+    guard let origin = layout.spaces.firstIndex(of: layout.current),
+          let destination = layout.spaces.firstIndex(of: id) else { throw SetupError("unknown Space \(id)") }
+    if origin == destination { return }
+    let step = origin < destination ? 1 : -1
+    let key: CGKeyCode = step == 1 ? 124 : 123
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else {
+        throw SetupError("could not create the desktop-switch shortcut")
+    }
+    down.flags = .maskControl
+    up.flags = .maskControl
+    for index in stride(from: origin + step, through: destination, by: step) {
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        let expected = layout.spaces[index]
+        _ = try waitFor("Control-arrow did not switch to Space \(expected)") {
+            try display().current == expected ? true : nil
+        }
+    }
+}
+
+func remove(_ id: UInt64) throws {
     let layout = try display()
     guard let index = layout.spaces.firstIndex(of: id) else { throw SetupError("unknown Space \(id)") }
-    try inMissionControl(closesOnAction: action == "AXPress") { spaces in
+    try inMissionControl { spaces in
         let item = try waitFor("Mission Control Spaces list does not match WindowServer") {
             let items = child(spaces, "mc.spaces.list").map(children) ?? []
             return items.count == layout.spaces.count ? items[index] : nil
         }
-        try perform(action, on: item)
-        if action == "AXPress" {
-            _ = try waitFor("Space \(id) did not become current") { try display().current == id ? true : nil }
-        }
+        try perform("AXRemoveDesktop", on: item)
     }
+    _ = try waitFor("fixture desktop still exists") { try display().spaces.contains(id) ? nil : true }
 }
 
 do {
@@ -101,7 +122,8 @@ do {
             try display().spaces.first { !initial.spaces.contains($0) }
         }
         do { try select(added) } catch {
-            try? select(added, action: "AXRemoveDesktop")
+            try? select(initial.current)
+            try? remove(added)
             throw error
         }
         print("\(initial.current) \(added)")
@@ -109,9 +131,8 @@ do {
         guard let initial = UInt64(args[1]), let added = UInt64(args[2]) else {
             throw SetupError("invalid restore Space IDs")
         }
-        if try display().current != initial { try select(initial) }
-        try select(added, action: "AXRemoveDesktop")
-        _ = try waitFor("fixture desktop still exists") { try display().spaces.contains(added) ? nil : true }
+        try select(initial)
+        try remove(added)
     default:
         throw SetupError("expected create or restore <initial> <added>")
     }

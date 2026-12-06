@@ -27,9 +27,10 @@ because the fixture exercises real focus and input. Run commands from the reposi
   on the exact candidate SHA. The macOS wrapper runs the fixture in a disposable
   guest with the required grants. The native lane's `bring-to-front` tests
   include a window on another desktop with a same-app sibling on the active
-  desktop. The fixture needs one display and uses Mission Control to add and
-  remove a temporary desktop. Check that the target becomes visible and focused
-  and its sibling leaves the display.
+  desktop. The fixture needs one display and native Control-arrow shortcuts for
+  switching desktops. It uses Mission Control to add and remove a temporary
+  desktop. Check that the target becomes visible and focused and its sibling
+  leaves the display.
 - **Windows:** For Windows changes, use the native interactive runner described in
   the [desktop runner guide](../../../scripts/ci/README.md#desktop-runners).
 
