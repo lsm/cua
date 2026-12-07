@@ -12,8 +12,7 @@ The Mac with Lume has an installed wrapper, `~/.local/bin/lume-e2e`, configured 
 H=.cursor/skills/verify-cua-driver/scripts/verify-macos.sh
 $H doctor                                              # host + seed readiness, no VM started
 $H --source /abs/clean/checkout focus <cell>           # one registered cell, one attempt
-$H --source /abs/clean/checkout full                   # full matrix (about an hour)
-$H --source /abs/clean/checkout full --standalone-browser
+$H --source /abs/clean/checkout full                   # full matrix, including Chrome and Edge
 ```
 
 `--source` defaults to this checkout. The source must be a clean git root, and its `HEAD` is the SHA under test. Use a detached worktree at the PR head, not a working branch with edits. The helper runs `lume-e2e --doctor` first. The wrapper prints `evidence=<run dir>` before it clones and `result.json` at the end. Exit 0 means the runner passed and the wrapper verified the evidence and the standard-daemon restore. Exit 1 means a test or infrastructure failure. Exit 2 means it was blocked before execution.
@@ -24,7 +23,7 @@ A Mac without the wrapper has to follow the runner README by hand: clone a worke
 
 ## Evidence
 
-Read `<run dir>/result.json` first: `sha`, `mode`, `status`, `runner_exit`, `clone_source`, `clone_source_note`, `evidence_collected`, `worker_stopped`. The guest log is `evidence/runner.log`. The canonical reports are under `evidence/source/artifacts/cua-driver/macos/`: `summary.md`, `results.jsonl`, `failures.json`, `retry-record.json` for focused runs, and per-cell `recordings/` with MP4s. Check that `sha` is still the PR head before you claim a result. A moved head is untested.
+Read `<run dir>/result.json` first: `sha`, `mode`, `status`, `runner_exit`, `clone_source`, `clone_source_note`, `evidence_collected`, `worker_stopped`. The guest log is `evidence/runner.log`. The canonical reports are under `evidence/source/artifacts/cua-driver/macos/`: `summary.md`, `results.jsonl`, `failures.json`, `retry-record.json` for focused runs, and per-cell `recordings/` with MP4s. Full runs also retain the installed-browser results under `evidence/source/artifacts/cua-driver/macos-standalone-browser/`. Check that `sha` is still the PR head before you claim a result. A moved head is untested.
 
 ## Seed
 
