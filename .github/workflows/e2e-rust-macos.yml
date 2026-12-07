@@ -1,3 +1,4 @@
+# Touched to register this workflow with GitHub Actions.
 name: "E2E: Rust macOS hosted"
 
 on:
