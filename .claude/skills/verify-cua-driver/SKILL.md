@@ -32,6 +32,15 @@ because the fixture exercises real focus and input. Run commands from the reposi
 For shared behavior, run each affected platform lane. Name any unavailable lane and
 the reason in the report.
 
+## Verify exact-window activation across Spaces
+
+Run `CI: Rust macOS unit` on the candidate branch. The synthetic two-window
+case checks that activating the visible sibling keeps the current Space and
+that persistent activation can raise the requested off-Space window. For native
+proof, use a disposable Mac with two ordinary desktops and one window from the
+same app on each. Call `bring_to_front` with the off-Space window ID and confirm
+that its desktop becomes active and the requested window has focus.
+
 ## Run the X11 proof in CI
 
 When the host cannot run X11, use `Linux / verification skill proof` in
