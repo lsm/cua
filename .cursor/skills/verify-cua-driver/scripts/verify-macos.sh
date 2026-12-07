@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 LUME_E2E="${LUME_E2E:-$HOME/.local/bin/lume-e2e}"
 usage() {
-  echo 'usage: verify-macos.sh [--source CLEAN_CHECKOUT] focus <registered-cell> | full [--standalone-browser] | doctor' >&2
+  echo 'usage: verify-macos.sh [--source CLEAN_CHECKOUT] focus <registered-cell> | full | doctor' >&2
   exit 2
 }
 SOURCE="$ROOT"
@@ -20,7 +20,7 @@ shift "$(( $# > 0 ? 1 : 0 ))"
 args=()
 case "$MODE" in
   focus) [[ $# == 1 ]] || usage; args=(--focus-cell "$1") ;;
-  full) [[ $# == 0 || "$*" == --standalone-browser ]] || usage; args=("$@") ;;
+  full) [[ $# == 0 ]] || usage ;;
   doctor) [[ $# == 0 ]] || usage ;;
   *) usage ;;
 esac
