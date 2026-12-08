@@ -22,6 +22,19 @@ Preconditions: [Launch and Doctor](../SKILL.md) have a usable display and access
 - **Identity:** the SDK sibling must preserve the fixture PID/window identity on post-action state and mint a new snapshot-bound token. Require typed stale/mismatched handle refusals, not fallback to another window.
 - **Proof:** retain discovered identities, AX tree, transcript and captured images. CLI discovery and broader desktop-state entry points remain unverified by this recipe.
 
+## macOS snapshot row order and location
+
+On the disposable [Lume desktop](../macos-lume.md), run the AppKit cell at the candidate SHA.
+
+```bash
+.cursor/skills/verify-cua-driver/scripts/verify-macos.sh focus macos-appkit-snapshot-locate-ax-not-applicable
+```
+
+The fixture inserts a display row above a control under a collapsed scroll area.
+Inspect `tool-calls.jsonl` for the interleaved `walk_order` values, the control's
+`scroll_path`, and `located` pointing to its new position. A read in the source
+session then retires the original token. The final read omits `located`.
+
 ## Gotchas
 
 Do not identify a window solely by a guessed PID, title or socket presence. Fixtures can expose a window before their AX subtree is usable. A fresh snapshot invalidates old tokens. X11 window IDs, Wayland compositor handles and Windows handles are not interchangeable.

@@ -77,6 +77,24 @@
       "description": "Default true. False returns the tree only (saves image tokens and latency); screenshot_out_file still forces a capture.",
       "type": "boolean"
      },
+     "locate": {
+      "additionalProperties": false,
+      "description": "Find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone.",
+      "properties": {
+       "element_token": {
+        "description": "Full token from the source snapshot.",
+        "type": "string"
+       },
+       "session": {
+        "description": "Session of the source read. Omit if it had no session label.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "element_token"
+      ],
+      "type": "object"
+     },
      "max_depth": {
       "description": "Cap on walk depth. Default 25, or the saved get_window_state.max_depth (25 with query or full_output:true).",
       "minimum": 1,
