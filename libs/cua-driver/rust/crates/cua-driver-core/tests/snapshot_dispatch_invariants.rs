@@ -27,7 +27,7 @@ fn background_window_sources_delegate_without_space_queries_or_refiltering() {
     };
     let gate = function("pub fn gather_background_facts(");
     let rows = function("fn ax_mapped_window_rows(");
-    assert!(gate.contains("resolve_window_owner(pid, window_id)"));
+    assert!(gate.contains("describe_window(window_id)"));
     assert!(gate.contains("ax_mapped_window_rows(&records, ax_target)"));
     assert!(rows.contains(".filter_map(describe_window)"));
     for body in [gate, rows] {
