@@ -1232,9 +1232,7 @@ pub unsafe fn copy_ax_window_by_remote_token(pid: i32, window_id: u32) -> Option
             continue;
         }
         AXUIElementSetMessagingTimeout(element, REMOTE_TOKEN_CANDIDATE_TIMEOUT_SECONDS);
-        if copy_string_attr(element, "AXRole")
-            .as_deref()
-            .is_some_and(super::window_scope::is_window_surface)
+        if copy_string_attr(element, "AXRole").as_deref() == Some("AXWindow")
             && ax_get_window_id(element) == Some(window_id)
         {
             // The snapshot walk reads the whole subtree through this element;
@@ -1250,6 +1248,8 @@ pub unsafe fn copy_ax_window_by_remote_token(pid: i32, window_id: u32) -> Option
 
 /// A visible child may be omitted from AXWindows. Use the owner application's
 /// focus or an AX hit to find its root. A point is only a discovery hint.
+/// There is no remote-token fallback: these windows are on the current Space,
+/// so an unmapped one fails fast (issue #4083).
 unsafe fn copy_visible_transient_ax_window(
     app: AXUIElementRef,
     pid: i32,
@@ -1281,7 +1281,7 @@ unsafe fn copy_visible_transient_ax_window(
             CFRelease(surface as CFTypeRef);
         }
     }
-    copy_ax_window_by_remote_token(pid, window.window_id)
+    None
 }
 
 /// Whether to run the remote-token probe for a window `AXWindows` omitted.
