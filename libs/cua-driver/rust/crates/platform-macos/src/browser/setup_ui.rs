@@ -2699,6 +2699,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            scroll_path: vec![],
         }
     }
 
