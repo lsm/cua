@@ -253,6 +253,7 @@ final class HarnessWindowController: NSObject, NSTextFieldDelegate, NSTableViewD
     let saveSheetLabel = NSTextField(labelWithString: "save_sheet=none")
     let popupValueLabel = NSTextField(labelWithString: "popup_value=Choose a team")
     let scrollOffsetLabel = NSTextField(labelWithString: "scroll_offset=0")
+    var snapshotInsertionParent: NSStackView?
     let accelCountLabel = NSTextField(labelWithString: "accel_fired=0")
     var accelCount = 0
     var keyMonitor: Any?
@@ -332,6 +333,9 @@ final class HarnessWindowController: NSObject, NSTextFieldDelegate, NSTableViewD
         counterRow.addArrangedSubview(inc)
         counterRow.addArrangedSubview(reset)
         counterRow.addArrangedSubview(counterLabel)
+        if ProcessInfo.processInfo.environment["CUA_APPKIT_SNAPSHOT_LOCATE"] == "1" {
+            snapshotInsertionParent = counterRow
+        }
         content.addArrangedSubview(counterRow)
 
         // text_body
@@ -904,6 +908,8 @@ final class HarnessWindowController: NSObject, NSTextFieldDelegate, NSTableViewD
     // MARK: - Actions
 
     @objc private func onIncrement() {
+        snapshotInsertionParent?.addArrangedSubview(NSTextField(labelWithString: "Inserted snapshot row"))
+        snapshotInsertionParent = nil
         counterValue += 1
         counterLabel.stringValue = "counter=\(counterValue)"
         writeTaskState()

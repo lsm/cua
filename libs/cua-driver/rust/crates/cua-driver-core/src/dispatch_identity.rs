@@ -53,6 +53,10 @@ impl RuntimeScope {
             format!("{}{public}", self.prefix)
         }
     }
+
+    fn implicit_direct(&self) -> SessionId {
+        SessionId(format!("{}implicit-direct", self.prefix))
+    }
 }
 
 /// A runtime-private session id.
@@ -109,7 +113,7 @@ impl DispatchIdentity {
         if session_selecting && lifecycle.is_none() {
             let implicit = transport
                 .clone()
-                .unwrap_or_else(|| SessionId(format!("{}implicit-direct", runtime.prefix)));
+                .unwrap_or_else(|| runtime.implicit_direct());
             lifecycle = Some(implicit.clone());
             transport = Some(implicit);
         }
@@ -170,6 +174,16 @@ impl DispatchIdentity {
                 *public = self.runtime.private_id(public);
             }
         }
+        if let Some(locate) = arguments.get_mut("locate").and_then(Value::as_object_mut) {
+            let session = locate
+                .get("session")
+                .and_then(Value::as_str)
+                .filter(|session| !session.is_empty())
+                .map(|session| self.runtime.private_id(session))
+                .or_else(|| self.transport().map(str::to_owned))
+                .unwrap_or_else(|| self.runtime.implicit_direct().0);
+            locate.insert("session".to_owned(), Value::String(session));
+        }
     }
 }
 
@@ -180,6 +194,25 @@ mod tests {
 
     fn runtime() -> RuntimeScope {
         RuntimeScope::new("r1")
+    }
+
+    #[test]
+    fn locate_uses_the_source_session_inside_the_current_runtime() {
+        let mut args = json!({
+            "session": "inspect",
+            "locate": { "element_token": "s00000001:0", "session": "__cua_runtime_r2:source" }
+        });
+        let identity = DispatchIdentity::resolve(runtime(), None, Some("connection"), &args, true);
+        identity.stamp(&mut args);
+        assert_eq!(args["_session_id"], "__cua_runtime_r1:inspect");
+        assert_eq!(
+            args["locate"]["session"],
+            "__cua_runtime_r1:__cua_runtime_r2:source"
+        );
+
+        args["locate"] = json!({ "element_token": "s00000001:0" });
+        identity.stamp(&mut args);
+        assert_eq!(args["locate"]["session"], "__cua_runtime_r1:connection");
     }
 
     #[test]
