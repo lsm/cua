@@ -1040,6 +1040,103 @@ fn harness_appkit_first_snapshot_waits_for_a_launching_app() {
 
 #[test]
 #[ignore]
+fn harness_appkit_locates_a_snapshot_element_after_an_insertion() {
+    run_case_with(
+        native_readonly_case(
+            "appkit",
+            "snapshot_locate",
+            Targeting::Ax,
+            DriverRoute::AxRead,
+            vec![OracleKind::AxState],
+        ),
+        || {
+            Harness::spawn(
+                None,
+                None,
+                false,
+                None,
+                &[("CUA_APPKIT_SNAPSHOT_LOCATE", "1")],
+            )
+            .presented()
+        },
+        |pid, wid, driver| {
+            let read = |driver: &mut McpDriver, session: &str, locate: Option<&str>| {
+                let mut args = serde_json::json!({
+                    "pid": pid,
+                    "window_id": wid,
+                    "session": session,
+                    "tree_format": "both",
+                    "max_elements": 600
+                });
+                if let Some(token) = locate {
+                    args["locate"] = serde_json::json!({
+                        "session": "snapshot-source",
+                        "element_token": token
+                    });
+                }
+                let reply = driver.call("get_window_state", args);
+                assert!(!reply.is_error(), "snapshot failed: {}", reply.text());
+                reply
+            };
+            let scroller = |snapshot: &ToolResponse| {
+                snapshot.structured()["elements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| {
+                        row["role"] == "AXTextArea"
+                            && row["value"]
+                                .as_str()
+                                .is_some_and(|value| value.starts_with("SCROLL_TOP_MARKER_v1"))
+                    })
+                    .expect("snapshot contains the fixture's scrollable text area")
+                    .clone()
+            };
+            let source = read(driver, "snapshot-source", None);
+            let original = scroller(&source);
+            let token = original["element_token"].as_str().unwrap();
+            assert!(!source.tree_text().contains("Inserted snapshot row"));
+
+            let edit = read(driver, "snapshot-edit", None);
+            let click = driver.call(
+                "click",
+                serde_json::json!({
+                    "pid": pid,
+                    "window_id": wid,
+                    "session": "snapshot-edit",
+                    "element_token": element_token_by_id(&edit, "btn-increment"),
+                    "delivery_mode": "background"
+                }),
+            );
+            assert!(!click.is_error(), "insert row failed: {}", click.text());
+
+            let fresh = read(driver, "snapshot-inspect", Some(token));
+            let target = scroller(&fresh);
+            let inserted = fresh.structured()["observations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["label"] == "Inserted snapshot row")
+                .expect("new display row is visible");
+            let order = target["walk_order"].as_u64().expect("target walk_order");
+            assert!(inserted["walk_order"].as_u64().unwrap() < order);
+            assert!(inserted.get("scroll_path").is_none());
+            assert_ne!(original["walk_order"], order);
+            assert!(target["scroll_path"]
+                .as_array()
+                .is_some_and(|path| !path.is_empty()));
+            assert_eq!(fresh.structured()["located"], order);
+
+            read(driver, "snapshot-source", None);
+            let stale = read(driver, "snapshot-inspect", Some(token));
+            assert!(stale.structured().get("located").is_none());
+            Observation::delivered(vec![OracleKind::AxState], Evidence::default())
+        },
+    );
+}
+
+#[test]
+#[ignore]
 fn harness_appkit_query_projects_structured_elements() {
     run_case(
         native_readonly_case(

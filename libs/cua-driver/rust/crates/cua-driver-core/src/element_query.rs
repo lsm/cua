@@ -11,7 +11,9 @@
 //! renders.
 
 use cua_driver_contract::WindowObservation;
+use serde::Serialize;
 use serde_json::{json, Value};
+use std::borrow::Borrow;
 use std::collections::HashSet;
 
 /// Hard cap on `observations` rows in one response.
@@ -23,15 +25,16 @@ pub const MAX_OBSERVATIONS: usize = 500;
 /// query (case-insensitive, `a|b` for either), as its filtered Markdown does. The
 /// list stops at [`MAX_OBSERVATIONS`] and then says so with
 /// `observations_truncated: true`.
-pub fn publish_observations(
+pub fn publish_observations<T: Borrow<WindowObservation> + Serialize>(
     structured: &mut Value,
-    rows: Vec<WindowObservation>,
+    rows: Vec<T>,
     query: Option<&str>,
 ) {
     let query = query.map(Query::parse);
-    let mut kept: Vec<WindowObservation> = rows
+    let mut kept: Vec<T> = rows
         .into_iter()
         .filter(|row| {
+            let row: &WindowObservation = row.borrow();
             query.as_ref().is_none_or(|query| {
                 [
                     Some(row.role.as_str()),
