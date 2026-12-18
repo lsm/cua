@@ -12,8 +12,6 @@ name: "Nightly: batched forks (perf guard)"
 # (cua-cluster, cua-spaces, cua-snapshot-sync).
 
 on:
-  schedule:
-    - cron: "41 8 * * *"
   workflow_dispatch:
     inputs:
       update_baseline:

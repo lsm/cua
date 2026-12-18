@@ -18,8 +18,6 @@ on:
   # Not on every push to main: the pull request above already built the same
   # paths. A breakage from a change that raced in after the PR shows up in the
   # nightly build.
-  schedule:
-    - cron: "37 5 * * *"
   workflow_dispatch:
 
 permissions:

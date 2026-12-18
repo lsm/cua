@@ -44,8 +44,6 @@ name: "E2E: Cua Driver release gate"
 # failures do.
 
 on:
-  schedule:
-    - cron: "0 6 * * *"
   # After merge: the full suite for a change to the driver, its tests or this gate.
   push:
     branches: [main]

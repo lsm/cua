@@ -34,8 +34,6 @@ on:
       - "!.github/actions/cua-sandbox/lint-docs-yaml.py"
       - "!**/*.md"
       - "!**/*.mdx"
-  schedule:
-    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions:

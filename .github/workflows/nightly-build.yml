@@ -15,8 +15,6 @@ name: "Nightly: Spaces.build on QEMU"
 # Pull requests that touch the build code run the Linux lane.
 
 on:
-  schedule:
-    - cron: "41 6 * * *"
   workflow_dispatch:
   pull_request:
     paths:

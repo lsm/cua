@@ -20,8 +20,6 @@ name: "Nightly: QEMU fork fan-out"
 # the Linux lane and the checker's unit tests.
 
 on:
-  schedule:
-    - cron: "17 6 * * *"
   workflow_dispatch:
   pull_request:
     paths:

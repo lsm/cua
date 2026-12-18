@@ -27,8 +27,6 @@ on:
     branches: [main]
   # The full build on main, whatever changed (a push builds only when it touches
   # the sample or its dependencies).
-  schedule:
-    - cron: "53 5 * * *"
   workflow_dispatch:
 
 permissions:

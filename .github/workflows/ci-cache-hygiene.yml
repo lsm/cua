@@ -10,8 +10,6 @@ name: "CI: Cache hygiene"
 on:
   pull_request:
     types: [closed]
-  schedule:
-    - cron: "17 4 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

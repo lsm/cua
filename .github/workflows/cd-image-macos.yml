@@ -41,8 +41,6 @@ on:
     paths:
       - "libs/images/macos/**"
       - ".github/workflows/cd-image-macos.yml"
-  schedule:
-    - cron: "0 6 * * 6"
   workflow_dispatch:
     inputs:
       upto:

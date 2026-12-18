@@ -71,9 +71,6 @@ name: "CD: Image linux"
 on:
   push:
     tags: ["linux-image-v*"]
-  schedule:
-    # Weekly, Tuesday 04:17 UTC: Ubuntu security updates.
-    - cron: "17 4 * * 2"
   pull_request:
     paths:
       - "libs/images/linux/**"

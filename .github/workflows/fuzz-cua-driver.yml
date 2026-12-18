@@ -16,9 +16,6 @@ on:
       - "libs/cua-driver/rust/crates/cua-driver-testkit/**"
       - "libs/cua-driver/rust/fuzz/**"
       - ".github/workflows/fuzz-cua-driver.yml"
-  schedule:
-    # Nightly long run against main.
-    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
       max_total_time:

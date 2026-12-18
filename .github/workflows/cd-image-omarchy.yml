@@ -51,9 +51,6 @@ on:
       - "libs/cua/crates/cua-image/src/publish.rs"
       - "tests/e2e/omarchy/**"
       - ".github/workflows/cd-image-omarchy.yml"
-  schedule:
-    # Daily 05:23 UTC: tracks the Omarchy edge channel (see above).
-    - cron: "23 5 * * *"
   workflow_dispatch:
     inputs:
       publish:

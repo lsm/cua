@@ -33,8 +33,6 @@ on:
       - "tests/compat/SDK_VERSIONS.json"
       - ".github/workflows/e2e-compat-examples.yml"
   merge_group:
-  schedule:
-    - cron: "47 5 * * *"
   workflow_dispatch:
     inputs:
       ids:

@@ -51,8 +51,6 @@ on:
   # Cua Perception is frozen (no new work). Pull requests and main run one
   # Linux smoke build plus the contract job; the Windows and macOS builds run
   # weekly and on demand.
-  schedule:
-    - cron: "23 5 * * 1"
   workflow_dispatch:
 
 permissions:

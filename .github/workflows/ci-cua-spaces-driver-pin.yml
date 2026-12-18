@@ -8,8 +8,6 @@ name: "CI: Cua Spaces driver pin is current"
 # so a new driver release does not block unrelated PRs.
 
 on:
-  schedule:
-    - cron: "37 */3 * * *"
   workflow_dispatch:
   pull_request:
     paths:

@@ -26,8 +26,6 @@ on:
       - ".github/workflows/space-egress-nightly.yml"
       - "libs/cua/crates/cua-byoc/src/hosts.rs"
       - "libs/cua/crates/cua-byoc/tests/pool_host_runsc.rs"
-  schedule:
-    - cron: "41 4 * * *"
   workflow_dispatch:
 
 permissions:

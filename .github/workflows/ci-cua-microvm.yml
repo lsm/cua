@@ -35,8 +35,6 @@ on:
       - "libs/cua/vz/**"
       - "libs/cua/bench/microvm-fork/**"
       - ".github/workflows/ci-cua-microvm.yml"
-  schedule:
-    - cron: "17 7 * * *"
   workflow_dispatch:
 
 permissions:

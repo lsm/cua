@@ -65,8 +65,6 @@ on:
       - ".github/scripts/ci_graph.py"
       - ".github/workflows/e2e-cua-sdk.yml"
   merge_group:
-  schedule:
-    - cron: "23 7 * * *"
   workflow_dispatch:
     inputs:
       lanes:

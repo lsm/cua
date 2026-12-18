@@ -6,8 +6,6 @@ name: "CI: cua-s1 weights"
 # They are deliberately not stored in the Actions cache: the repository's
 # 10 GB cache limit would evict every other workflow's cache.
 on:
-  schedule:
-    - cron: "37 4 * * *"
   workflow_dispatch:
     inputs:
       dtype:

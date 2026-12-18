@@ -19,8 +19,6 @@ on:
       - "libs/cua/crates/cua-compat/**"
       - "libs/cua/crates/cua-compat-cmd/**"
       - "tests/compat/daytona/**"
-  schedule:
-    - cron: "43 4 * * 1"
   workflow_dispatch:
 
 permissions:

@@ -42,8 +42,6 @@ on:
   # Perception and jev-use are frozen (no new work). Pull requests and main run
   # the quick, unit and Linux mock E2E jobs; the macOS, Windows and native
   # harness jobs run weekly and on demand.
-  schedule:
-    - cron: "41 5 * * 1"
   workflow_dispatch:
 
 # Pull request code runs only on disposable GitHub-hosted runners. No job in

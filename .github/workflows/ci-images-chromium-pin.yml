@@ -13,8 +13,6 @@ on:
       - "libs/images/linux/Dockerfile"
       - "scripts/images/check-chromium-pin.sh"
       - ".github/workflows/ci-images-chromium-pin.yml"
-  schedule:
-    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions:

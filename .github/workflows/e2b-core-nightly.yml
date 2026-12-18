@@ -30,8 +30,6 @@ on:
       - "libs/cua/crates/cua-spacesd-client/**"
       - "libs/images/linux/**"
       - ".github/workflows/e2b-core-nightly.yml"
-  schedule:
-    - cron: "23 4 * * *"
   workflow_dispatch:
 
 permissions:

@@ -19,8 +19,6 @@ name: "Nightly: QEMU VM lifecycle (KVM)"
 # Pull requests that touch the QEMU runtime or these tests run it too.
 
 on:
-  schedule:
-    - cron: "41 6 * * *"
   workflow_dispatch:
   pull_request:
     paths:

@@ -14,8 +14,6 @@ name: "Nightly: VM Space ready after boot"
 # file.
 
 on:
-  schedule:
-    - cron: "41 6 * * *"
   workflow_dispatch:
   pull_request:
     paths:

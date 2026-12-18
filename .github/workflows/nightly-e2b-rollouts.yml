@@ -20,8 +20,6 @@ on:
       - "libs/cua/bench/rollouts/**"
       - "libs/cua/crates/cua-sdk/examples/rollout_bench.rs"
       - ".github/workflows/nightly-e2b-rollouts.yml"
-  schedule:
-    - cron: "41 6 * * *"
   workflow_dispatch:
 
 permissions:

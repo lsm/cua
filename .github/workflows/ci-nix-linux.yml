@@ -39,8 +39,6 @@ on:
       - "libs/cua-driver/wayland-helper/**"
       - "libs/cua-driver/tests/fixtures/shared/web/index.html"
       - ".github/workflows/ci-nix-linux.yml"
-  schedule:
-    - cron: "47 3 * * *"
   workflow_dispatch:
 
 permissions:

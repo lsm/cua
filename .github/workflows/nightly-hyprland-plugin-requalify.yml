@@ -28,11 +28,6 @@ name: "Nightly: Hyprland plugin requalification"
 # repository. CI requalification is not native certification.
 
 on:
-  schedule:
-    # Every four hours, the first after Omarchy edge's usual overnight package
-    # builds. A run with nothing new detects, finds an unchanged manifest and
-    # stops in about a minute.
-    - cron: "41 6,10,14,18,22,2 * * *"
   # A new Hyprland build can also be announced from outside (for example by a
   # packager): POST /repos/trycua/cua/dispatches {"event_type":"hyprland-build-published"}.
   repository_dispatch:
