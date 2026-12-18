@@ -24,9 +24,6 @@ name: "Bench: monthly Spaces benchmarks"
 # request (from a fork or not) never starts it.
 
 on:
-  schedule:
-    # 07:23 UTC on the 3rd of every month.
-    - cron: "23 7 3 * *"
   workflow_dispatch:
     inputs:
       release:
