@@ -490,7 +490,7 @@ fn same_ax(a: &RetainedElement, b: &RetainedElement) -> bool {
 /// `element` must remain live throughout the call.
 pub(crate) unsafe fn element_blocked_by_sheet(
     element: AXUIElementRef,
-    popup_window: Option<u32>,
+    popup_window: Option<(i32, u32)>,
 ) -> Option<bool> {
     use super::bindings::*;
     blocked_by_sheet(
@@ -516,12 +516,30 @@ pub(crate) unsafe fn element_blocked_by_sheet(
         },
         same_ax,
         |item, menu| {
-            let id = popup_window?;
-            let window = owned_element(
-                copy_element_attr_checked(element, "AXWindow")
-                    .inspect_err(|&err| sheet_read_error("AXWindow", "AXMenuItem", err))
-                    .ok()?,
-            );
+            let (pid, id) = popup_window?;
+            let window = match copy_element_attr_checked(element, "AXWindow") {
+                Ok(window) => owned_element(window),
+                Err(err) => {
+                    sheet_read_error("AXWindow", "AXMenuItem", err);
+                    let app = AXUIElementCreateApplication(pid);
+                    if app.is_null() {
+                        return None;
+                    }
+                    let windows = copy_ax_windows_or_error(app);
+                    CFRelease(app as CFTypeRef);
+                    let mut matches = windows
+                        .inspect_err(|&err| sheet_read_error("AXWindows", "AXApplication", err))
+                        .ok()?
+                        .into_iter()
+                        .map(|ptr| owned_element(ptr))
+                        .filter(|w| ax_get_window_id(w.as_ptr() as AXUIElementRef) == Some(id))
+                        .collect::<Vec<_>>();
+                    if matches.len() != 1 {
+                        return None;
+                    }
+                    matches.pop()?
+                }
+            };
             if ax_get_window_id(window.as_ptr() as AXUIElementRef) != Some(id) {
                 return None;
             }
@@ -546,22 +564,30 @@ fn listed_popup<E: Clone>(
     if role(&window)? != "AXWindow" || !visible(item) {
         return None;
     }
+    // Carry the menu edge through the same bounded walk as the window.
+    // A closed select can expose the selected item directly under the button.
     subtree_contains(
-        window.clone(),
-        item,
-        |node, room| match role(node).as_deref() {
-            Some("AXSheet" | "AXMenu" | "AXWebArea") | None => vec![],
-            Some("AXWindow") if !same(node, &window) => vec![],
-            _ => children(node, room),
+        (window.clone(), false),
+        &(item.clone(), true),
+        |(node, in_menu), room| {
+            if *in_menu {
+                return vec![];
+            }
+            let is_menu = match role(node).as_deref() {
+                Some("AXSheet") | None => return vec![],
+                Some("AXWindow") if !same(node, &window) => return vec![],
+                Some("AXMenu") if menu.is_some_and(|m| !same(node, m)) || !visible(node) => {
+                    return vec![]
+                }
+                Some("AXMenu") => true,
+                _ => false,
+            };
+            children(node, room)
+                .into_iter()
+                .map(|child| (child, is_menu))
+                .collect()
         },
-        |node, target| {
-            role(node).as_deref() == Some("AXMenu")
-                && menu.is_none_or(|m| same(node, m))
-                && visible(node)
-                && children(node, MAX_MENU_SEARCH_NODES)
-                    .iter()
-                    .any(|child| same(child, target))
-        },
+        |(node, in_menu), (target, _)| *in_menu && same(node, target),
         MAX_MENU_SEARCH_NODES,
     )
     .then_some(window)
@@ -607,13 +633,12 @@ fn blocked_by_sheet<E>(
         };
         if ancestry.iter().any(|a| same(a, &next)) {
             tracing::warn!(role = name, "sheet guard: cyclic AXParent");
-            return None;
+            break;
         }
         ancestry.push(next);
     }
     if ancestry.len() > MAX_ANCESTRY_DEPTH {
         tracing::warn!("sheet guard: AXParent depth limit");
-        return None;
     }
     let item = ancestry.first()?;
     if role(item)? != "AXMenuItem" {
@@ -1244,22 +1269,29 @@ mod tests {
             "AXPopUpButton",
         ];
         let children: &[&[usize]] = &[&[1], &[5], &[3], &[], &[], &[2]];
-        let check = |menu: Option<usize>, hidden| {
+        let check = |menu: Option<usize>, hidden, open: bool| {
             super::listed_popup(
                 0,
                 &3,
                 menu.as_ref(),
                 |&i| Some(roles[i].to_string()),
-                |&i, _| children[i].to_vec(),
+                |&i, _| {
+                    if i == 5 && !open {
+                        vec![3]
+                    } else {
+                        children[i].to_vec()
+                    }
+                },
                 |a, b| a == b,
                 |&i| i != hidden,
             )
         };
-        assert_eq!(check(Some(2), 4), Some(0));
-        assert_eq!(check(None, 4), Some(0));
-        assert_eq!(check(Some(4), 4), None);
-        assert_eq!(check(None, 2), None);
-        assert_eq!(check(None, 3), None);
+        assert_eq!(check(Some(2), 4, true), Some(0));
+        assert_eq!(check(None, 4, true), Some(0));
+        assert_eq!(check(Some(4), 4, true), None);
+        assert_eq!(check(None, 2, true), None);
+        assert_eq!(check(None, 3, true), None);
+        assert_eq!(check(None, 4, false), None);
     }
 
     #[test]

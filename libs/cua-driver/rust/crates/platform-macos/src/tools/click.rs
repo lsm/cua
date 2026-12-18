@@ -79,7 +79,7 @@ enum SheetRefusal {
 
 fn ensure_sheet_target(
     element: &crate::ax::snapshot::RetainedElement,
-    popup: Option<u32>,
+    popup: Option<(i32, u32)>,
 ) -> Result<(), SheetRefusal> {
     // SAFETY: a RetainedElement holds a +1 reference on a live element.
     unsafe { ensure_sheet_clear(element.as_ptr() as AXUIElementRef, popup) }
@@ -89,7 +89,7 @@ fn ensure_sheet_target(
 /// `element` must be a live AXUIElementRef.
 unsafe fn ensure_sheet_clear(
     element: AXUIElementRef,
-    popup: Option<u32>,
+    popup: Option<(i32, u32)>,
 ) -> Result<(), SheetRefusal> {
     match crate::ax::exact_target::element_blocked_by_sheet(element, popup) {
         Some(false) => Ok(()),
@@ -1060,8 +1060,12 @@ impl ClickTool {
             }
 
             let sheet_guard = element_guard.clone();
-            let popup = (button_str == "left" && matches!(action.as_str(), "press" | "pick"))
-                .then_some(wid);
+            let popup = (button_str == "left"
+                && matches!(
+                    crate::input::ax_actions::map_action(&action),
+                    Ok("AXPress" | "AXPick")
+                ))
+            .then_some((pid, wid));
             if let Err(reason) =
                 tokio::task::spawn_blocking(move || ensure_sheet_target(&sheet_guard, popup))
                     .await
@@ -2743,7 +2747,7 @@ fn perform_ax_click(
     .then(|| unsafe { crate::ax::exact_target::button::Probe::before(element, window_id, &title) })
     .flatten();
     // Making the window key, or the menu wait, can let the app open a sheet.
-    let popup = matches!(ax_action, "AXPress" | "AXPick").then_some(window_id);
+    let popup = matches!(ax_action, "AXPress" | "AXPick").then_some(window);
     unsafe { ensure_sheet_clear(element, popup) }?;
     let window_open_before_press =
         !window_closed(crate::windows::describe_window(window_id).as_ref());
