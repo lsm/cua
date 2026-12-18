@@ -574,6 +574,7 @@ fn open_panel_buttons_are_read_and_pressed_at_either_window_id() {
         }),
     );
     assert!(!result.is_error(), "Cancel at the sheet id: {}", result.raw);
+    assert_eq!(result.action_effect(), Some("confirmed"), "{}", result.raw);
     let deadline = Instant::now() + Duration::from_secs(5);
     while cg_windows().iter().any(|window| window.id == sheet) {
         assert!(
