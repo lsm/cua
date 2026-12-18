@@ -1102,6 +1102,39 @@ mod tests {
     }
 
     #[test]
+    fn popup_item_with_unreadable_menu_parent_needs_live_window_proof() {
+        // The popup is beside the web area. AXParent fails while the menu tracks.
+        let roles = [
+            "AXWindow",
+            "AXWebArea",
+            "AXMenu",
+            "AXMenuItem",
+            "AXSheet",
+            "AXMenuItem",
+        ];
+        let check = |window: Option<Vec<usize>>, items: Vec<usize>| {
+            super::blocked_by_sheet(
+                3,
+                |&i| Some(roles[i].to_owned()),
+                |&i| (i == 3).then_some(2),
+                |_, _| false,
+                |&i| match i {
+                    0 => window.clone(),
+                    2 => Some(items.clone()),
+                    _ => Some(vec![]),
+                },
+                |a, b| a == b,
+            )
+        };
+        assert_eq!(check(Some(vec![1, 2]), vec![3]), Some(false));
+        assert_eq!(check(Some(vec![1, 2, 4]), vec![3]), Some(true));
+        assert_eq!(check(None, vec![3]), None);
+        assert_eq!(check(Some(vec![1]), vec![3]), None);
+        assert_eq!(check(Some(vec![1, 2]), vec![5]), None);
+        assert_eq!(check(Some(vec![1, 2]), vec![]), None);
+    }
+
+    #[test]
     fn unreadable_or_cyclic_ancestry_is_not_proven_clear() {
         let unreadable = [("AXWindow", None), ("?", Some(0)), ("AXButton", Some(1))];
         assert_eq!(blocked(&unreadable, 2), None);
