@@ -1,5 +1,7 @@
 # Try the Computer History desktop preview
 
+> **Deprecated.** Computer History is deprecated. It is off by default, agents are no longer told to call `history_status` or `history_query`, and both tools will be removed in the release after 26 Nov 2026. To remove stored data, run `cua-driver history delete --yes`.
+
 This guide shows you how to enable Cua Driver's encrypted Computer History,
 inspect it, let an authorized agent read it, and remove it. It applies to
 nightly macOS, Windows, and Linux builds that include the experimental preview.
@@ -234,8 +236,7 @@ you accept permanent data loss, `cua-driver history delete --yes` destroys the
 namespace key and removes the corrupt encrypted store so capture can start
 fresh.
 
-## Architecture and format
+## Format
 
-See [Computer History for Cua Driver](computer-history-architecture.md) for the
-staged architecture, security limits, storage profile, launch gates, and later
-NVIDIA OpenShell integration plan.
+See the [event schema](computer-history-event-v0.schema.json) and
+[storage profile](computer-history-profile-v1.cddl).

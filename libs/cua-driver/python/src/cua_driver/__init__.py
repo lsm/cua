@@ -4,7 +4,7 @@ Agents should configure the bundled ``cua-driver mcp`` executable directly
 through their runtime's MCP client instead of importing a language MCP facade.
 """
 
-__version__ = "0.47.3"  # x-release-please-version
+__version__ = "0.77.0"  # x-release-please-version
 
 from ._native import (
     ActionCompletion,
@@ -110,6 +110,7 @@ from ._native_contract import (
 
     ActionDelivery,
     ActionDeliveryMode,
+    ActionCommit,
     ActionEffect,
     ActionEscalation,
     ActionEscalationReason,
@@ -137,13 +138,10 @@ from ._native_contract import (
     EndSessionInput,
     EndSessionOutput,
     EffectiveScope,
-    EscalateSessionInput,
-    EscalationReason,
     GetAgentCursorStateInput,
     GetCursorPositionInput,
     GetDesktopStateInput,
     GetScreenSizeInput,
-    GetSessionStateInput,
     HotkeyInput,
     InvokeMenuInput,
     MoveCursorInput,
@@ -157,6 +155,7 @@ from ._native_contract import (
     ScrollDirection,
     ScrollInput,
     SessionStateOutput,
+    SetAgentCursorBadgeInput,
     SetAgentCursorEnabledInput,
     SetAgentCursorMotionInput,
     SetAgentCursorThemeInput,
@@ -281,6 +280,7 @@ __all__ = [
     "ActionCompletion",
     "ActionDelivery",
     "ActionDeliveryMode",
+    "ActionCommit",
     "ActionEffect",
     "ActionEscalation",
     "ActionEscalationReason",
@@ -350,13 +350,10 @@ __all__ = [
     "EffectiveScope",
     "EndSessionInput",
     "EndSessionOutput",
-    "EscalateSessionInput",
-    "EscalationReason",
     "GetCursorPositionInput",
     "GetAgentCursorStateInput",
     "GetDesktopStateInput",
     "GetScreenSizeInput",
-    "GetSessionStateInput",
     "HotkeyInput",
     "InvokeMenuInput",
     "ImageContent",
@@ -375,6 +372,7 @@ __all__ = [
     "ScrollInput",
     "SessionStateOutput",
     "SessionPermissionMode",
+    "SetAgentCursorBadgeInput",
     "SetAgentCursorEnabledInput",
     "SetAgentCursorMotionInput",
     "SetAgentCursorThemeInput",

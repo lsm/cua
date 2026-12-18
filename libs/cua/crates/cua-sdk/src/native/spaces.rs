@@ -79,6 +79,7 @@ pub const SPACES_TOOL_METHODS: &[(&str, &str)] = &[
     ("notify_user", "Spaces.notify_user"),
     ("notifications_list", "Spaces.notifications"),
     ("notifications_ack", "Spaces.notifications_ack"),
+    ("notifications_delete", "Spaces.notifications_delete"),
     ("computer_access_grant", "Spaces.computer_access_grant"),
     ("computer_access_revoke", "Spaces.computer_access_revoke"),
     ("computer_access_list", "Spaces.computer_access"),
@@ -1164,6 +1165,14 @@ pub struct SpaceCreateOptions {
     /// one.
     #[uniffi(default = None)]
     pub forkable: Option<bool>,
+    /// Whether a local container Space keeps its files when it stops: `keep`
+    /// (the default; they are there after `start`, except `/tmp`, which gVisor
+    /// keeps in memory) or `discard` (it starts warm and can take memory
+    /// checkpoints, and its root filesystem is gone after a stop). Other kinds
+    /// keep their disk, and a Space on a cloud or another computer ignores it.
+    /// Anything else is an `InvalidArgument`.
+    #[uniffi(default = None)]
+    pub files: Option<String>,
     /// Build an image first (cached when unchanged), then fork the result.
     /// `image` must be unset.
     #[uniffi(default = None)]
@@ -3307,6 +3316,13 @@ impl Host {
                         .unwrap_or_else(|| {
                             cua_spaces::mcp::ToolOutcome::error_message("not_found", name)
                         }),
+                    false if cua_spaces::reach::is_app_method(name) => {
+                        cua_spaces::reach::app_call(spaces, name, arguments)
+                            .await
+                            .unwrap_or_else(|| {
+                                cua_spaces::mcp::ToolOutcome::error_message("not_found", name)
+                            })
+                    }
                     false => {
                         cua_spaces::mcp::McpServer::new(spaces.clone())
                             .call(name, arguments)
@@ -4408,6 +4424,8 @@ impl Spaces {
                     .into(),
             ));
         }
+        let keep_files = cua_sandbox_core::parse_files(options.files.as_deref().unwrap_or(""))
+            .map_err(CuaError::InvalidArgument)?;
         let host = self.host.clone();
         run(async move {
             match &host {
@@ -4439,6 +4457,7 @@ impl Spaces {
                             mounts: Vec::new(),
                             headless: options.headless.unwrap_or(false),
                             forkable: options.forkable.unwrap_or(false),
+                            keep_files,
                             volumes: options.volumes.into_iter().map(Into::into).collect(),
                             network,
                             labels: options.labels.into_iter().collect(),
@@ -4499,6 +4518,7 @@ impl Spaces {
                         durable: options.durable,
                         headless: options.headless.unwrap_or(false),
                         forkable: options.forkable.unwrap_or(false),
+                        files: cua_sandbox_core::files_word(keep_files).to_string(),
                         volumes: options.volumes.into_iter().map(Into::into).collect(),
                         network: options.network.clone().unwrap_or_default(),
                         labels: options.labels,
@@ -5594,6 +5614,9 @@ impl Spaces {
 
     /// Calls any Spaces MCP tool with JSON arguments (the implementation
     /// `cua daemon mcp` serves). Tool errors are returned, not raised.
+    // It also serves the app's own methods (`agent_keys.*`, `spaces.reach`).
+    // A plain comment, not a doc comment: UniFFI's API checksum covers doc
+    // comments, so editing one makes the checked-in bindings stale.
     pub async fn call_tool_json(
         &self,
         tool: String,
@@ -5605,6 +5628,7 @@ impl Spaces {
             // (`agent_keys.*`), which no MCP server serves.
             if cua_spaces::contract::tool(&tool).is_none()
                 && !cua_spaces::agents::keys::is_app_method(&tool)
+                && !cua_spaces::reach::is_app_method(&tool)
             {
                 return Err(CuaError::NotFound(format!("Spaces tool {tool}")));
             }

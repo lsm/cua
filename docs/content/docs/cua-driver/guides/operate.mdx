@@ -18,11 +18,17 @@ running daemon. Apps that use `CuaDriver.create()` do not.
 <Tabs items={['macOS', 'Windows', 'Linux']}>
   <Tab value="macOS">
 
-Save a LaunchAgent at `~/Library/LaunchAgents/com.trycua.cua-driver.plist`
-(from a repo checkout, `bash libs/cua-driver/scripts/install-local.sh --autostart`
-writes it for you):
+For the release app, run this once in your macOS desktop session. It creates
+a per-user LaunchAgent and refuses to overwrite an existing file. Customize
+the `serve` arguments and environment before running it. The example disables
+Automation prompts and sets the keyboard gap.
 
-```xml skip="host-install"
+```bash skip="host-install"
+(
+  set -eC
+  umask 077
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat > "$HOME/Library/LaunchAgents/com.trycua.cua-driver.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,21 +40,46 @@ writes it for you):
   <array>
     <string>/Applications/CuaDriver.app/Contents/MacOS/cua-driver</string>
     <string>serve</string>
+    <string>--no-automation-prompts</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CUA_DRIVER_KEY_GAP_MS</key>
+    <string>7</string>
+  </dict>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
 </dict>
 </plist>
+PLIST
+)
 ```
+
+To authorize attachment to an existing browser profile at **every** start,
+add `<string>--grant</string>` and `<string>existing-profile</string>` as two
+entries after `serve`. Only add grants you intend to keep. Put other launch
+settings such as `CUA_DRIVER_FAST_PATH` in `EnvironmentVariables`.
+
+Stop any manually started daemon with `cua-driver stop`, then load the job:
 
 ```bash skip="host-install"
-launchctl load ~/Library/LaunchAgents/com.trycua.cua-driver.plist
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.trycua.cua-driver.plist"
 ```
 
-The LaunchAgent daemon is attributed to `com.trycua.driver`, so its grants
-persist across reboots.
+To change settings, run `launchctl bootout "gui/$(id -u)/com.trycua.cua-driver"`,
+edit the file and repeat the bootstrap command. To disable autostart, boot
+out the job and move the file out of `~/Library/LaunchAgents`. The local
+development installer manages a separate `com.trycua.cua-driver-local` job.
+
+When the daemon is down, `cua-driver mcp` and `cua-driver permissions grant`
+start this LaunchAgent rather than a second daemon, so the daemon keeps the
+agent's `serve` arguments. While the plist is installed but unloaded, they stop
+and print the `launchctl load` command instead, so an agent you unloaded stays
+off.
 
   </Tab>
   <Tab value="Windows">
@@ -103,7 +134,8 @@ cua-driver status
 cua-driver stop
 ```
 
-`stop` ends the daemon; the autostart entry brings it back at the next logon.
+`stop` ends the daemon. With the macOS `KeepAlive` setting above, launchd
+starts it again immediately with the same arguments and environment.
 
 ### Pin a permission mode
 
@@ -178,10 +210,11 @@ cua-driver update --apply
 ```
 
 `check-update` only checks (`--json` for scripts, `--no-cache` to skip the
-1-hour cache); `update --apply` runs the canonical installer. Then restart the
-daemon with your usual start command (`cua-driver permissions grant`,
-`cua-driver autostart kick`, or `cua-driver serve`), keeping any mode flags. The
-same check is the `check_for_update` MCP tool.
+1-hour cache). The `check_for_update` MCP tool runs the same check.
+`update --apply` runs the canonical installer. On macOS it reloads the active
+LaunchAgent above with its saved arguments and environment. An unloaded job
+stays unloaded. For other setups, restart the daemon with your usual start
+command, keeping any mode flags and environment settings.
 
 The check reads the version the installer itself would install, so it agrees
 with `curl -fsSL https://cua.ai/driver/install.sh | bash`, and it does not spend
@@ -209,6 +242,11 @@ update and channel commands refuse with pacman guidance (builds with
 The Cua Driver inside Cua Spaces for Mac updates with the app. Its update and
 channel commands refuse and point to **Cua Spaces > Check for Updates…**, so a
 second standalone driver is never installed beside it.
+
+The Cua Driver inside the `cua-driver` Python package updates with pip:
+`python -m pip install --upgrade cua-driver`. Its update and channel commands
+refuse and print that command. If you also use the standalone installer, the copy
+that comes first on your `PATH` is the one that runs.
 
 ### Before updating to 0.35
 
@@ -331,6 +369,35 @@ its full `nightly-cua-driver-rs-v…` tag from the GitHub release before running
 the installer. The pin does not change the saved channel and never falls back
 to another release.
 
+### Download from a mirror
+
+The installers download release assets from GitHub Releases. Where GitHub is
+slow or unreachable, set `CUA_DRIVER_RS_DOWNLOAD_BASE_URL` to a mirror that
+serves the same files at `<url>/<tag>/<asset>`, including `SHA256SUMS` and the
+`.sigstore.json` bundles. The installer runs the same checksum and signature
+checks on what it downloads.
+
+<Tabs items={['macOS and Linux', 'Windows']}>
+  <Tab value="macOS and Linux">
+
+```bash skip="host-install"
+curl -fsSL https://cua.ai/driver/install.sh | CUA_DRIVER_RS_DOWNLOAD_BASE_URL=https://mirror.example/trycua/cua/releases/download bash
+```
+
+  </Tab>
+  <Tab value="Windows">
+
+```powershell skip="host-install"
+$env:CUA_DRIVER_RS_DOWNLOAD_BASE_URL = "https://mirror.example/trycua/cua/releases/download"
+irm https://cua.ai/driver/install.ps1 | iex
+```
+
+  </Tab>
+</Tabs>
+
+`cua-driver update --apply` runs the same installer, so keep the variable set
+for updates too.
+
 ## Personalize the cursor
 
 The agent's cursor is an overlay, not the real pointer: a plain
@@ -339,23 +406,22 @@ agents apart. It is a visual aid, not an authorization signal.
 
 By default the arrow floats gently, with a soft halo in its own
 color behind it. While it moves, its tip points along the path; it is upright
-again whenever it arrives. It shows no marks next to it, and no ripple or
-bounce. Each extra is a setting you can change for every cursor at once:
+again whenever it arrives. It never shows a mark next to it, whatever the
+agent does (click, type, press keys, scroll, drag), and no ripple or bounce. Each extra is a setting you can change for every cursor at once:
 
 - `cursor.float`: the gentle float, a slow sway and bob with a slight tilt.
   It is on by default and settles to zero before every click, drag, scroll
   and typing, so they land exactly;
   `cua-driver config set cursor.float off` keeps the cursor still.
 - `cursor.halo`: the soft glow behind the arrow. On by default.
-- `cursor.marks`: a small mark for what the agent is doing (observing,
-  clicking, typing, pressing keys, scrolling and more).
 - `cursor.rotate`: by default (`heading`) the tip points along the path while
   the cursor moves, and it is upright again for every click. `lean` only tilts
   it a little toward where it is going; `off` keeps it upright.
 - `cursor.motion.effects.glow`, `.ripple` and `.squish`: a glow while it moves,
   a ring on each click, and a small press on each click.
 
-For example, `cua-driver config set cursor.marks on`.
+For example, `cua-driver config set cursor.halo off`. The old `cursor.marks`
+setting is retired: it is still accepted, but it does nothing.
 
 The cursor shows its session name when you hover over it, or while two or more
 agent cursors are on screen, and never while it moves. The `cursor.badges`
@@ -480,11 +546,18 @@ cua-driver recording render \
 ```
 
 The renderer zooms around each recorded action; `--scale` sets the strength
-and `--no-zoom` gives a plain render. All options:
+and `--no-zoom` gives a plain render. `--fast-forward` keeps each action and
+the 1.5 s after it at real speed and squeezes each idle stretch between
+actions into 0.6 s, labelled with how long it really took (`+18 s`). The
+labels need an ffmpeg built with the `drawtext` filter. All options:
 [`cua-driver recording`](/cua-driver/reference/cli) and the
 [recording tools](/cua-driver/reference/mcp-tools).
 
 ## Computer History
+
+<Callout type="warn">
+  Computer History is deprecated. It is off by default, agents are no longer told to call `history_status` or `history_query`, and both tools will be removed in the release after 26 Nov 2026. To remove stored data, run `cua-driver history delete --yes`.
+</Callout>
 
 Computer History keeps an encrypted local record of actions performed through
 Cua Driver, so an agent can pick up where a previous run stopped. It is an

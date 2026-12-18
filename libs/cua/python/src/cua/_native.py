@@ -615,7 +615,7 @@ def _uniffi_check_api_checksums(lib):
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_cua_sdk_checksum_method_agentsetup_configure_mcp() != 53713:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    if lib.uniffi_cua_sdk_checksum_method_agentsetup_connect_json() != 21138:
+    if lib.uniffi_cua_sdk_checksum_method_agentsetup_connect_json() != 1379:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_cua_sdk_checksum_method_agentsetup_connection_status_json() != 47692:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
@@ -1282,6 +1282,8 @@ def _uniffi_check_api_checksums(lib):
     if lib.uniffi_cua_sdk_checksum_method_spaces_notifications() != 10964:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_cua_sdk_checksum_method_spaces_notifications_ack() != 64477:
+        raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    if lib.uniffi_cua_sdk_checksum_method_spaces_notifications_delete() != 26912:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_cua_sdk_checksum_method_spaces_notify_user() != 48805:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
@@ -2629,6 +2631,8 @@ _UniffiLib.uniffi_cua_sdk_fn_method_agentsetup_connect_json.argtypes = (
     ctypes.c_int8,
     ctypes.c_int8,
     ctypes.c_int8,
+    _UniffiRustBuffer,
+    _UniffiRustBuffer,
 )
 _UniffiLib.uniffi_cua_sdk_fn_method_agentsetup_connect_json.restype = ctypes.c_uint64
 _UniffiLib.uniffi_cua_sdk_fn_method_agentsetup_connection_status_json.argtypes = (
@@ -4390,6 +4394,12 @@ _UniffiLib.uniffi_cua_sdk_fn_method_spaces_notifications_ack.argtypes = (
     _UniffiRustBuffer,
 )
 _UniffiLib.uniffi_cua_sdk_fn_method_spaces_notifications_ack.restype = ctypes.c_uint64
+_UniffiLib.uniffi_cua_sdk_fn_method_spaces_notifications_delete.argtypes = (
+    ctypes.c_uint64,
+    _UniffiRustBuffer,
+    ctypes.c_int8,
+)
+_UniffiLib.uniffi_cua_sdk_fn_method_spaces_notifications_delete.restype = ctypes.c_uint64
 _UniffiLib.uniffi_cua_sdk_fn_method_spaces_notify_user.argtypes = (
     ctypes.c_uint64,
     _UniffiRustBuffer,
@@ -6308,6 +6318,9 @@ _UniffiLib.uniffi_cua_sdk_checksum_method_spaces_notifications.restype = ctypes.
 _UniffiLib.uniffi_cua_sdk_checksum_method_spaces_notifications_ack.argtypes = (
 )
 _UniffiLib.uniffi_cua_sdk_checksum_method_spaces_notifications_ack.restype = ctypes.c_uint16
+_UniffiLib.uniffi_cua_sdk_checksum_method_spaces_notifications_delete.argtypes = (
+)
+_UniffiLib.uniffi_cua_sdk_checksum_method_spaces_notifications_delete.restype = ctypes.c_uint16
 _UniffiLib.uniffi_cua_sdk_checksum_method_spaces_notify_user.argtypes = (
 )
 _UniffiLib.uniffi_cua_sdk_checksum_method_spaces_notify_user.restype = ctypes.c_uint16
@@ -25140,7 +25153,7 @@ class SpaceCreateOptions:
     Options for [`Spaces::create`]: the same location / kind / runtime model
     as sandboxes.
 """
-    def __init__(self, *, image:typing.Optional[str] = _DEFAULT, on:typing.Optional[str] = _DEFAULT, kind:typing.Optional[str] = _DEFAULT, runtime:typing.Optional[str] = _DEFAULT, name:typing.Optional[str] = _DEFAULT, cpus:typing.Optional[int] = _DEFAULT, memory_mb:typing.Optional[int] = _DEFAULT, disk_gb:typing.Optional[int] = _DEFAULT, timeout_ms:typing.Optional[int] = _DEFAULT, wait:typing.Optional[bool] = _DEFAULT, reuse:bool = False, command:typing.Optional[typing.List[str]] = _DEFAULT, env:dict[str, str] = _DEFAULT, services:dict[str, int] = _DEFAULT, spacesd:typing.Optional[bool] = _DEFAULT, gpu:typing.Optional[str] = _DEFAULT, create_id:typing.Optional[str] = _DEFAULT, durable:bool = False, profile:typing.Optional[str] = _DEFAULT, headless:typing.Optional[bool] = _DEFAULT, forkable:typing.Optional[bool] = _DEFAULT, build:typing.Optional[BuildOptions] = _DEFAULT, volumes:typing.List[VolumeMount] = _DEFAULT, network:typing.Optional[str] = _DEFAULT, labels:dict[str, str] = _DEFAULT, egress:typing.Optional[EgressPolicy] = _DEFAULT, network_settings:typing.Optional[NetworkSettings] = _DEFAULT, parent:typing.Optional[str] = _DEFAULT, widen:typing.Optional[bool] = _DEFAULT, instance_type:typing.Optional[str] = _DEFAULT, region:typing.Optional[str] = _DEFAULT, children:typing.Optional[bool] = _DEFAULT):
+    def __init__(self, *, image:typing.Optional[str] = _DEFAULT, on:typing.Optional[str] = _DEFAULT, kind:typing.Optional[str] = _DEFAULT, runtime:typing.Optional[str] = _DEFAULT, name:typing.Optional[str] = _DEFAULT, cpus:typing.Optional[int] = _DEFAULT, memory_mb:typing.Optional[int] = _DEFAULT, disk_gb:typing.Optional[int] = _DEFAULT, timeout_ms:typing.Optional[int] = _DEFAULT, wait:typing.Optional[bool] = _DEFAULT, reuse:bool = False, command:typing.Optional[typing.List[str]] = _DEFAULT, env:dict[str, str] = _DEFAULT, services:dict[str, int] = _DEFAULT, spacesd:typing.Optional[bool] = _DEFAULT, gpu:typing.Optional[str] = _DEFAULT, create_id:typing.Optional[str] = _DEFAULT, durable:bool = False, profile:typing.Optional[str] = _DEFAULT, headless:typing.Optional[bool] = _DEFAULT, forkable:typing.Optional[bool] = _DEFAULT, files:typing.Optional[str] = _DEFAULT, build:typing.Optional[BuildOptions] = _DEFAULT, volumes:typing.List[VolumeMount] = _DEFAULT, network:typing.Optional[str] = _DEFAULT, labels:dict[str, str] = _DEFAULT, egress:typing.Optional[EgressPolicy] = _DEFAULT, network_settings:typing.Optional[NetworkSettings] = _DEFAULT, parent:typing.Optional[str] = _DEFAULT, widen:typing.Optional[bool] = _DEFAULT, instance_type:typing.Optional[str] = _DEFAULT, region:typing.Optional[str] = _DEFAULT, children:typing.Optional[bool] = _DEFAULT):
         if image is _DEFAULT:
             self.image = None
         else:
@@ -25219,6 +25232,10 @@ class SpaceCreateOptions:
             self.forkable = None
         else:
             self.forkable = forkable
+        if files is _DEFAULT:
+            self.files = None
+        else:
+            self.files = files
         if build is _DEFAULT:
             self.build = None
         else:
@@ -25268,7 +25285,7 @@ class SpaceCreateOptions:
 
 
     def __str__(self):
-        return "SpaceCreateOptions(image={}, on={}, kind={}, runtime={}, name={}, cpus={}, memory_mb={}, disk_gb={}, timeout_ms={}, wait={}, reuse={}, command={}, env={}, services={}, spacesd={}, gpu={}, create_id={}, durable={}, profile={}, headless={}, forkable={}, build={}, volumes={}, network={}, labels={}, egress={}, network_settings={}, parent={}, widen={}, instance_type={}, region={}, children={})".format(self.image, self.on, self.kind, self.runtime, self.name, self.cpus, self.memory_mb, self.disk_gb, self.timeout_ms, self.wait, self.reuse, self.command, self.env, self.services, self.spacesd, self.gpu, self.create_id, self.durable, self.profile, self.headless, self.forkable, self.build, self.volumes, self.network, self.labels, self.egress, self.network_settings, self.parent, self.widen, self.instance_type, self.region, self.children)
+        return "SpaceCreateOptions(image={}, on={}, kind={}, runtime={}, name={}, cpus={}, memory_mb={}, disk_gb={}, timeout_ms={}, wait={}, reuse={}, command={}, env={}, services={}, spacesd={}, gpu={}, create_id={}, durable={}, profile={}, headless={}, forkable={}, files={}, build={}, volumes={}, network={}, labels={}, egress={}, network_settings={}, parent={}, widen={}, instance_type={}, region={}, children={})".format(self.image, self.on, self.kind, self.runtime, self.name, self.cpus, self.memory_mb, self.disk_gb, self.timeout_ms, self.wait, self.reuse, self.command, self.env, self.services, self.spacesd, self.gpu, self.create_id, self.durable, self.profile, self.headless, self.forkable, self.files, self.build, self.volumes, self.network, self.labels, self.egress, self.network_settings, self.parent, self.widen, self.instance_type, self.region, self.children)
     def __eq__(self, other):
         if self.image != other.image:
             return False
@@ -25311,6 +25328,8 @@ class SpaceCreateOptions:
         if self.headless != other.headless:
             return False
         if self.forkable != other.forkable:
+            return False
+        if self.files != other.files:
             return False
         if self.build != other.build:
             return False
@@ -25361,6 +25380,7 @@ class _UniffiFfiConverterTypeSpaceCreateOptions(_UniffiConverterRustBuffer):
             profile=_UniffiFfiConverterOptionalString.read(buf),
             headless=_UniffiFfiConverterOptionalBoolean.read(buf),
             forkable=_UniffiFfiConverterOptionalBoolean.read(buf),
+            files=_UniffiFfiConverterOptionalString.read(buf),
             build=_UniffiFfiConverterOptionalTypeBuildOptions.read(buf),
             volumes=_UniffiFfiConverterSequenceTypeVolumeMount.read(buf),
             network=_UniffiFfiConverterOptionalString.read(buf),
@@ -25397,6 +25417,7 @@ class _UniffiFfiConverterTypeSpaceCreateOptions(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.check_lower(value.profile)
         _UniffiFfiConverterOptionalBoolean.check_lower(value.headless)
         _UniffiFfiConverterOptionalBoolean.check_lower(value.forkable)
+        _UniffiFfiConverterOptionalString.check_lower(value.files)
         _UniffiFfiConverterOptionalTypeBuildOptions.check_lower(value.build)
         _UniffiFfiConverterSequenceTypeVolumeMount.check_lower(value.volumes)
         _UniffiFfiConverterOptionalString.check_lower(value.network)
@@ -25432,6 +25453,7 @@ class _UniffiFfiConverterTypeSpaceCreateOptions(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.write(value.profile, buf)
         _UniffiFfiConverterOptionalBoolean.write(value.headless, buf)
         _UniffiFfiConverterOptionalBoolean.write(value.forkable, buf)
+        _UniffiFfiConverterOptionalString.write(value.files, buf)
         _UniffiFfiConverterOptionalTypeBuildOptions.write(value.build, buf)
         _UniffiFfiConverterSequenceTypeVolumeMount.write(value.volumes, buf)
         _UniffiFfiConverterOptionalString.write(value.network, buf)
@@ -31661,13 +31683,17 @@ class AgentSetupProtocol(typing.Protocol):
         `agents`. A server without a name gets the channel's.
 """
         raise NotImplementedError
-    async def connect_json(self, agents: typing.List[str],server: typing.Optional[AgentMcpServer],skills: bool,mcp: bool,sign_in: bool) -> str:
+    async def connect_json(self, agents: typing.List[str],server: typing.Optional[AgentMcpServer],skills: bool,mcp: bool,sign_in: bool,driver: typing.Optional[AgentMcpServer],driver_permissions_granted: typing.Optional[bool]) -> str:
         """
         Connect (and Reconnect) for `agents`: Cua's skills and MCP entry
         (`server`, default this channel's cua), and with `sign_in` the
         agent's sign-in copied into Keyvault on This Mac (Claude Code's is the
-        sign-in it already has, read from where Claude Code keeps it). JSON:
-        one result per agent.
+        sign-in it already has, read from where Claude Code keeps it). With
+        `driver`, the `cua-driver` entry the host app wants (the Cua Driver it
+        carries, by absolute path) is written too; `driver_permissions_granted`
+        says whether Screen Recording and Accessibility are on for it (None:
+        unknown). Each part asked for is reported on its own (`parts`), so
+        one can be retried by asking for it alone. JSON: one result per agent.
 """
         raise NotImplementedError
     def connection_status_json(self, expected: typing.Optional[AgentMcpServer],refresh: bool) -> str:
@@ -31827,13 +31853,17 @@ class AgentSetup(AgentSetupProtocol):
             _uniffi_lift_return,
             _uniffi_error_converter,
         )
-    async def connect_json(self, agents: typing.List[str],server: typing.Optional[AgentMcpServer],skills: bool,mcp: bool,sign_in: bool) -> str:
+    async def connect_json(self, agents: typing.List[str],server: typing.Optional[AgentMcpServer],skills: bool,mcp: bool,sign_in: bool,driver: typing.Optional[AgentMcpServer],driver_permissions_granted: typing.Optional[bool]) -> str:
         """
         Connect (and Reconnect) for `agents`: Cua's skills and MCP entry
         (`server`, default this channel's cua), and with `sign_in` the
         agent's sign-in copied into Keyvault on This Mac (Claude Code's is the
-        sign-in it already has, read from where Claude Code keeps it). JSON:
-        one result per agent.
+        sign-in it already has, read from where Claude Code keeps it). With
+        `driver`, the `cua-driver` entry the host app wants (the Cua Driver it
+        carries, by absolute path) is written too; `driver_permissions_granted`
+        says whether Screen Recording and Accessibility are on for it (None:
+        unknown). Each part asked for is reported on its own (`parts`), so
+        one can be retried by asking for it alone. JSON: one result per agent.
 """
 
         _UniffiFfiConverterSequenceString.check_lower(agents)
@@ -31845,6 +31875,10 @@ class AgentSetup(AgentSetupProtocol):
         _UniffiFfiConverterBoolean.check_lower(mcp)
 
         _UniffiFfiConverterBoolean.check_lower(sign_in)
+
+        _UniffiFfiConverterOptionalTypeAgentMcpServer.check_lower(driver)
+
+        _UniffiFfiConverterOptionalBoolean.check_lower(driver_permissions_granted)
         _uniffi_lowered_args = (
             self._uniffi_clone_handle(),
             _UniffiFfiConverterSequenceString.lower(agents),
@@ -31852,6 +31886,8 @@ class AgentSetup(AgentSetupProtocol):
             _UniffiFfiConverterBoolean.lower(skills),
             _UniffiFfiConverterBoolean.lower(mcp),
             _UniffiFfiConverterBoolean.lower(sign_in),
+            _UniffiFfiConverterOptionalTypeAgentMcpServer.lower(driver),
+            _UniffiFfiConverterOptionalBoolean.lower(driver_permissions_granted),
         )
         _uniffi_lift_return = _UniffiFfiConverterString.lift
         _uniffi_error_converter = _UniffiFfiConverterTypeCuaError
@@ -44559,6 +44595,12 @@ class SpacesProtocol(typing.Protocol):
         Marks notifications read (every one when `ids` is empty).
 """
         raise NotImplementedError
+    async def notifications_delete(self, ids: typing.List[str],all: bool) -> int:
+        """
+        Deletes notifications: these ids, or every one when `all` (an empty
+        `ids` without `all` deletes nothing). Returns how many were deleted.
+"""
+        raise NotImplementedError
     async def notify_user(self, title: str,body: typing.Optional[str],agent: typing.Optional[str]) -> str:
         """
         Posts a notification to the Cua app. Returns its id.
@@ -46115,6 +46157,30 @@ class Spaces(SpacesProtocol):
         _uniffi_error_converter = _UniffiFfiConverterTypeCuaError
         return await _uniffi_rust_call_async(
             _UniffiLib.uniffi_cua_sdk_fn_method_spaces_notifications_ack(*_uniffi_lowered_args),
+            _UniffiLib.ffi_cua_sdk_rust_future_poll_u64,
+            _UniffiLib.ffi_cua_sdk_rust_future_complete_u64,
+            _UniffiLib.ffi_cua_sdk_rust_future_free_u64,
+            _uniffi_lift_return,
+            _uniffi_error_converter,
+        )
+    async def notifications_delete(self, ids: typing.List[str],all: bool) -> int:
+        """
+        Deletes notifications: these ids, or every one when `all` (an empty
+        `ids` without `all` deletes nothing). Returns how many were deleted.
+"""
+
+        _UniffiFfiConverterSequenceString.check_lower(ids)
+
+        _UniffiFfiConverterBoolean.check_lower(all)
+        _uniffi_lowered_args = (
+            self._uniffi_clone_handle(),
+            _UniffiFfiConverterSequenceString.lower(ids),
+            _UniffiFfiConverterBoolean.lower(all),
+        )
+        _uniffi_lift_return = _UniffiFfiConverterUInt64.lift
+        _uniffi_error_converter = _UniffiFfiConverterTypeCuaError
+        return await _uniffi_rust_call_async(
+            _UniffiLib.uniffi_cua_sdk_fn_method_spaces_notifications_delete(*_uniffi_lowered_args),
             _UniffiLib.ffi_cua_sdk_rust_future_poll_u64,
             _UniffiLib.ffi_cua_sdk_rust_future_complete_u64,
             _UniffiLib.ffi_cua_sdk_rust_future_free_u64,

@@ -180,7 +180,7 @@ async fn check_screen_capture_capability() -> CheckEntry {
     // misleading "screen capture will fail" just because wlroots isn't
     // present.
     if is_wayland_session() {
-        // Tier order follows `screenshot_display_dispatch`: the KWin adapter,
+        // Tier order follows `routes::display_routes`: the KWin adapter,
         // when the operator switched it on, comes before the native tiers.
         let kwin = tokio::task::spawn_blocking(kwin_switch)
             .await
@@ -226,11 +226,18 @@ async fn check_screen_capture_capability() -> CheckEntry {
                  through the portal (one consent prompt per session).",
             );
         }
+        // The cascade ends in the X11 root, as on WSLg's Weston (#7582).
+        let root = tokio::task::spawn_blocking(probe_x11_root_read)
+            .await
+            .unwrap_or(X11RootRead::Unreachable);
+        if let Some(entry) = wayland_x11_fallback_entry(root) {
+            return entry;
+        }
         return CheckEntry::fail(
             NAME_SCREEN_CAPTURE_CAPABILITY,
-            "Wayland session: no native screencopy globals, and \
-             xdg-desktop-portal is not reachable on the session bus; \
-             screen capture will fail.",
+            "Wayland session: no native screencopy globals, \
+             xdg-desktop-portal is not reachable on the session bus, and X11 \
+             is not reachable; screen capture will fail.",
             "Use a wlroots-based compositor (sway, labwc, hyprland, kwin 5.27+) \
              or install xdg-desktop-portal-gnome / xdg-desktop-portal-kde / \
              xdg-desktop-portal-wlr.",
@@ -241,14 +248,11 @@ async fn check_screen_capture_capability() -> CheckEntry {
     // we use for ax_capability, but the consumer-facing message and
     // hint differ so future drift between the two doesn't break either
     // contract.
-    let x11_ok = tokio::task::spawn_blocking(probe_x11_connect)
+    let root = tokio::task::spawn_blocking(probe_x11_root_read)
         .await
-        .unwrap_or(false);
-    if x11_ok {
-        return CheckEntry::pass(
-            NAME_SCREEN_CAPTURE_CAPABILITY,
-            "X11 reachable; screen capture path is functional.",
-        );
+        .unwrap_or(X11RootRead::Unreachable);
+    if let Some(entry) = x11_capture_entry(root) {
+        return entry;
     }
     let hint = if crate::desktop::desktop() != crate::desktop::Desktop::X11 {
         "Pure Wayland session: opt into the experimental Wayland backend by \
@@ -261,6 +265,70 @@ async fn check_screen_capture_capability() -> CheckEntry {
         "X11 is not reachable; screen capture will fail.",
         hint,
     )
+}
+
+/// What a one-pixel read of the X11 root window found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum X11RootRead {
+    Readable,
+    /// The server refused the read (rootless Xwayland).
+    Unreadable,
+    Unreachable,
+}
+
+/// The X11 capture verdict, or `None` when X11 is not reachable.
+fn x11_capture_entry(root: X11RootRead) -> Option<CheckEntry> {
+    match root {
+        X11RootRead::Readable => Some(CheckEntry::pass(
+            NAME_SCREEN_CAPTURE_CAPABILITY,
+            "X11 reachable and the root window is readable; screen capture path is functional.",
+        )),
+        X11RootRead::Unreadable => Some(CheckEntry::pass(
+            NAME_SCREEN_CAPTURE_CAPABILITY,
+            "X11 reachable, but the root window cannot be read (rootless Xwayland); \
+             desktop capture composes the X11 windows only. Native Wayland windows \
+             are missing from it, and X11 windows under them show through; set \
+             CUA_DRIVER_RS_ENABLE_WAYLAND=1 for compositor capture where the \
+             compositor offers it.",
+        )),
+        X11RootRead::Unreachable => None,
+    }
+}
+
+/// The verdict for a Wayland session whose compositor offers no capture
+/// route, so desktop capture ends in the X11 root; `None` without X11.
+fn wayland_x11_fallback_entry(root: X11RootRead) -> Option<CheckEntry> {
+    const NO_ROUTE: &str = "Wayland session: the compositor offers no wlroots \
+         screencopy, ext-image-copy-capture-v1 or xdg-desktop-portal Screenshot \
+         (WSLg's Weston offers none), so desktop capture falls back to X11";
+    match root {
+        X11RootRead::Readable => Some(CheckEntry::pass(
+            NAME_SCREEN_CAPTURE_CAPABILITY,
+            format!("{NO_ROUTE}, and the X11 root window is readable."),
+        )),
+        X11RootRead::Unreadable => Some(CheckEntry::pass(
+            NAME_SCREEN_CAPTURE_CAPABILITY,
+            format!(
+                "{NO_ROUTE}; each frame has {}.",
+                crate::capture_action_frame::X11_WINDOWS_ONLY_NOTE
+            ),
+        )),
+        X11RootRead::Unreachable => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_x11_root_read() -> X11RootRead {
+    match crate::capture::x11_root_unreadable() {
+        Ok(false) => X11RootRead::Readable,
+        Ok(true) => X11RootRead::Unreadable,
+        Err(_) => X11RootRead::Unreachable,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn probe_x11_root_read() -> X11RootRead {
+    X11RootRead::Unreachable
 }
 
 /// The KWin adapter's switch, as the capture dispatch reads it.
@@ -450,9 +518,10 @@ fn classify_wayland_backend(
                      refuses foreground dispatch."
                 ),
                 "On GNOME, install and enable the bundled WinRects Shell helper, then \
-                 log out and back in. KDE foreground input remains unavailable until \
-                 a target-addressable KWin activation adapter is installed; AX actions \
-                 and exact background refusals remain usable.",
+                 log out and back in. On KDE, foreground input needs the Cua KWin \
+                 helper (kwin-target-helper, protocol 2) installed and \
+                 `cua-driver kwin-capture on`, which loads it; AX actions and exact background \
+                 refusals remain usable.",
             );
         }
         if portal_libei_enabled {
@@ -576,7 +645,7 @@ fn is_wayland_session() -> bool {
 
 #[cfg(target_os = "linux")]
 fn wayland_opt_in_enabled() -> bool {
-    crate::wayland::wayland_enabled()
+    crate::desktop::wayland_opted_in()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -758,6 +827,56 @@ mod tests {
 
     const TURN_ON_AGAIN: &str = "KWin 6.7 and older refuse this executable and capture \
          falls back; run `cua-driver kwin-capture on` again.";
+
+    #[test]
+    fn an_unreadable_x11_root_is_named_instead_of_reported_as_plain_functional() {
+        let readable = x11_capture_entry(X11RootRead::Readable).unwrap();
+        assert_eq!(readable.status, CheckStatus::Pass);
+        assert!(
+            readable.message.contains("root window is readable"),
+            "{}",
+            readable.message
+        );
+
+        let unreadable = x11_capture_entry(X11RootRead::Unreadable).unwrap();
+        assert_eq!(unreadable.status, CheckStatus::Pass);
+        assert!(
+            unreadable.message.contains("root window cannot be read")
+                && unreadable.message.contains("composes the X11 windows"),
+            "{}",
+            unreadable.message
+        );
+
+        assert!(x11_capture_entry(X11RootRead::Unreachable).is_none());
+    }
+
+    #[test]
+    fn a_wayland_session_without_compositor_capture_names_the_x11_fallback() {
+        let readable = wayland_x11_fallback_entry(X11RootRead::Readable).unwrap();
+        assert_eq!(readable.status, CheckStatus::Pass);
+        assert!(
+            readable.message.contains("falls back to X11")
+                && readable.message.contains("root window is readable"),
+            "{}",
+            readable.message
+        );
+
+        let unreadable = wayland_x11_fallback_entry(X11RootRead::Unreadable).unwrap();
+        assert_eq!(unreadable.status, CheckStatus::Pass);
+        assert!(
+            unreadable.message.contains("WSLg")
+                && unreadable
+                    .message
+                    .contains("each frame has X11 windows only")
+                && unreadable
+                    .message
+                    .contains("native Wayland windows are missing"),
+            "{}",
+            unreadable.message
+        );
+
+        assert!(wayland_x11_fallback_entry(X11RootRead::Unreachable).is_none());
+    }
 
     #[test]
     fn kwin_capture_on_is_reported_as_the_first_capture_tier() {

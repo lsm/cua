@@ -58,11 +58,9 @@ fn all_expected_tools_registered() {
         "check_permissions",
         "get_config",
         "set_config",
-        "get_accessibility_tree",
         "start_recording",
         "stop_recording",
         "get_recording_state",
-        "replay_trajectory",
         "run_steps",
         "page",
     ];

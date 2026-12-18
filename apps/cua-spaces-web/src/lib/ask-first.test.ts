@@ -13,9 +13,11 @@ import {
   defaultWhere,
   HOST_NOT_SHARED,
   hostSpaceId,
+  isUnreachableError,
+  onAnotherComputer,
+  unreachableError,
   setThisMacConfirmed,
   thisMacConfirmed,
-  thisMacConfirmText,
   mostUsedAgent,
   orderTasks,
   pickableSpaces,
@@ -24,7 +26,6 @@ import {
   startErrorView,
   STUCK_MS,
   taskState,
-  TASK_STATE_TEXT,
   taskTarget,
   taskTitle,
   updateAskTask,
@@ -155,19 +156,10 @@ describe("where a task runs", () => {
     setThisMacConfirmed(false);
     expect(thisMacConfirmed()).toBe(false);
   });
-
-  it("says plainly what working on this Mac means", () => {
-    expect(thisMacConfirmText("Codex").description).toContain("Codex will use your own files and apps, without asking before each step.");
-    expect(thisMacConfirmText("Codex").description).toContain("You can't throw this computer away afterwards.");
-  });
 });
 
 describe("a start that failed", () => {
   const CORE_NOT_FOUND = 'Space "this-mac" (use its id, such as local:<name> or cloud:<name>, or add it with add_space) not found';
-
-  it("reads as Didn't start, the same in the header and on the screen", () => {
-    expect(TASK_STATE_TEXT["didnt-start"]).toBe("Didn't start");
-  });
 
   it("says what went wrong in plain words, with one thing to do", () => {
     expect(startErrorView(CORE_NOT_FOUND, "Codex")).toMatchObject({ title: "Couldn't start on this Mac", action: "retry", retry: true });
@@ -207,5 +199,27 @@ describe("stale tasks", () => {
       { runId: "run-1", createdMs: old, ending: null },
     ] as never[];
     expect(withoutStaleTasks(rows, now)).toEqual([rows[1], rows[2]]);
+  });
+});
+
+describe("asking a Space before a job is handed to it", () => {
+  it("asks the Spaces on your other computers, not this computer's own", () => {
+    const spaces = [
+      { id: "local:dev", provider: "local" },
+      { id: "direct:studio.local:7400", provider: "direct", host: "studio01" },
+    ] as Space[];
+    expect(onAnotherComputer("relay:mac-mini", spaces)).toBe(true);
+    expect(onAnotherComputer("direct:studio.local:7400", spaces)).toBe(true);
+    expect(onAnotherComputer("local:dev", spaces)).toBe(false);
+    expect(onAnotherComputer("local:unknown", null)).toBe(false);
+  });
+
+  it("says why in words that move the job to another computer", () => {
+    const quiet = unreachableError("relay:mac-mini", { listedOffline: false, reason: null });
+    expect(quiet).toBe("relay:mac-mini is unreachable: it did not answer");
+    expect(isUnreachableError(quiet)).toBe(true);
+    const offline = unreachableError("relay:mac-mini", { listedOffline: true, reason: null });
+    expect(offline).toContain("offline");
+    expect(isUnreachableError(unreachableError("relay:x", { listedOffline: false, reason: "HTTP 502" }))).toBe(true);
   });
 });

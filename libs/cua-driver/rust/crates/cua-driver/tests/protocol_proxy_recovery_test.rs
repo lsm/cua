@@ -270,7 +270,7 @@ impl Client {
             .iter()
             .find(|tool| tool["name"] == name)
             .and_then(|tool| tool.get("outputSchema"));
-        if name == "get_session_state" {
+        if name == "get_session" {
             assert!(schema.is_some(), "session state must advertise a schema");
         }
         let response = self.request("tools/call", json!({"name":name,"arguments":arguments}));
@@ -343,7 +343,7 @@ async fn session_active(endpoint: &str, label: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn real_proxies_recover_from_control_loss_without_waiting_for_stdin() {
+async fn real_proxy_reconnects_after_control_loss_on_the_same_stdio_session() {
     #[cfg(unix)]
     let directory = tempfile::Builder::new()
         .prefix("cua-recovery-")
@@ -407,7 +407,7 @@ async fn real_proxies_recover_from_control_loss_without_waiting_for_stdin() {
     session_absent(&daemon_endpoint, "peer-client").await;
     session_active(&daemon_endpoint, "idle-client").await;
     idle.call("get_config", json!({"session":"idle-client"}));
-    idle.call("get_session_state", json!({"session":"idle-client"}));
+    idle.call("get_session", json!({"session":"idle-client"}));
 
     let mut survivor = Client::spawn(&proxy_endpoint);
     let _survivor_control = tokio::time::timeout(BOUND, controls.recv())
@@ -419,11 +419,6 @@ async fn real_proxies_recover_from_control_loss_without_waiting_for_stdin() {
         .send(())
         .expect("idle control must still be connected");
     assert!(idle.stdin.is_some(), "retain stdin during control loss");
-    assert!(
-        !idle.process.exit().success(),
-        "lost control must fail the proxy"
-    );
-    idle.eof();
     session_absent(&daemon_endpoint, "idle-client").await;
     session_active(&daemon_endpoint, "survivor").await;
     survivor.call("get_config", json!({"session":"survivor"}));
@@ -432,20 +427,27 @@ async fn real_proxies_recover_from_control_loss_without_waiting_for_stdin() {
         "daemon must survive selective loss"
     );
 
-    let mut fresh = Client::spawn(&proxy_endpoint);
+    // Use the original stdin without a second initialize. Keep the new
+    // control open until client EOF so it owns the replacement session.
+    idle.call("get_config", json!({}));
     let _fresh_control = tokio::time::timeout(BOUND, controls.recv())
         .await
-        .unwrap()
+        .expect("proxy must establish a new control connection")
         .unwrap();
-    fresh.call("get_config", json!({}));
-    fresh.call("start_session", json!({"session":"fresh-client"}));
-    fresh.call("get_session_state", json!({"session":"fresh-client"}));
+    idle.call("start_session", json!({"session":"fresh-client"}));
+    idle.call("get_session", json!({"session":"fresh-client"}));
+    session_active(&daemon_endpoint, "fresh-client").await;
+    drop(idle.stdin.take());
+    assert!(idle.process.exit().success());
+    idle.eof();
+    session_absent(&daemon_endpoint, "fresh-client").await;
+    session_active(&daemon_endpoint, "survivor").await;
     survivor.call("get_config", json!({"session":"survivor"}));
     relay_task.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn idle_reclaimed_unnamed_session_is_recreated_through_the_daemon() {
+async fn idle_reclaimed_sessions_are_recreated_through_the_daemon() {
     #[cfg(unix)]
     let directory = tempfile::Builder::new()
         .prefix("cua-idle-")
@@ -494,6 +496,10 @@ async fn idle_reclaimed_unnamed_session_is_recreated_through_the_daemon() {
     }
 
     client.call("get_config", json!({}));
+    client.call("get_config", json!({"session": "named-idle"}));
+
+    // Only end_session makes the label refuse, with its working recovery.
+    client.call("end_session", json!({"session": "named-idle"}));
     let named = client.request(
         "tools/call",
         json!({"name": "get_config", "arguments": {"session": "named-idle"}}),

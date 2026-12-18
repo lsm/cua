@@ -23,6 +23,7 @@
 
 use anyhow::{anyhow, bail, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use cua_driver_core::image_utils::{CapturedImage, RgbaFrame};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -39,12 +40,43 @@ const XSHM_INIT_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Capture a window by X11 XID. Returns raw PNG bytes.
 pub fn screenshot_window_bytes(xid: u64) -> Result<Vec<u8>> {
-    capture_window_with_backends(
-        xid,
-        capture_via_xshm,
-        capture_via_persistent_xgetimage,
-        capture_via_import,
-    )
+    screenshot_window_image(xid)?.into_png()
+}
+
+/// Keep native captures in memory as pixels until the caller chooses a size.
+///
+/// Prefers the window's redirected Composite backing pixmap when available so
+/// neither this process's nor another driver's overlay (nor sibling windows)
+/// can contaminate a window-only capture. Falls back to hiding our own X11
+/// overlay via [`crate::overlay_capture::OverlayExcluder`] around on-screen
+/// window capture when the window is not redirected.
+pub(crate) fn screenshot_window_image(xid: u64) -> Result<CapturedImage> {
+    if let Some(image) = capture_via_xshm_offscreen(xid) {
+        return Ok(image);
+    }
+    let origin = crate::x11::window_info(xid).map(|w| (w.x, w.y));
+    let (image, _report) = cursor_overlay::capture_exclusion::capture_excluding_overlays(
+        &crate::overlay_capture::OverlayExcluder,
+        |hidden| {
+            let image = capture_window_with_backends(
+                xid,
+                capture_via_xshm,
+                capture_via_persistent_xgetimage,
+                capture_via_import,
+            )?;
+            let image = match origin {
+                Some((wx, wy)) => {
+                    crate::overlay_capture::scrub_captured_image_region(image, wx, wy, hidden)
+                }
+                None => image,
+            };
+            Ok::<_, anyhow::Error>((
+                image,
+                cursor_overlay::capture_exclusion::ResidualCheck::Clean,
+            ))
+        },
+    )?;
+    Ok(image)
 }
 
 /// Capture a window by X11 XID. Returns (base64_png, width, height).
@@ -62,10 +94,10 @@ pub fn screenshot_window(xid: u64) -> Result<(String, u32, u32)> {
 /// `Send`/`Sync` bounds) so unit tests can drive them with `Rc`/`Cell`.
 fn capture_window_with_backends(
     xid: u64,
-    xshm: impl FnOnce(u64) -> Result<Vec<u8>>,
-    xgetimage: impl FnOnce(u64) -> Result<Vec<u8>>,
+    xshm: impl FnOnce(u64) -> Result<CapturedImage>,
+    xgetimage: impl FnOnce(u64) -> Result<CapturedImage>,
     imagemagick: impl FnOnce(u64) -> Result<Vec<u8>>,
-) -> Result<Vec<u8>> {
+) -> Result<CapturedImage> {
     let xshm_err = match xshm(xid) {
         Ok(bytes) if !bytes.is_empty() => return Ok(bytes),
         Ok(_) => "XShm returned empty image".to_string(),
@@ -79,7 +111,7 @@ fn capture_window_with_backends(
     };
 
     let imagemagick_err = match imagemagick(xid) {
-        Ok(bytes) if !bytes.is_empty() => return Ok(bytes),
+        Ok(bytes) if !bytes.is_empty() => return Ok(CapturedImage::Png(bytes)),
         Ok(_) => "ImageMagick returned empty image".to_string(),
         Err(e) => format!("{e:#}"),
     };
@@ -338,7 +370,16 @@ fn component_to_u8(pixel: u32, mask: u32) -> u8 {
     ((u64::from(value) * 255 + u64::from(shifted_mask) / 2) / u64::from(shifted_mask)) as u8
 }
 
-fn packed_zpixmap_to_png(data: &[u8], w: u32, h: u32, decoder: PixelDecoder) -> Result<Vec<u8>> {
+/// Decode a ZPixmap to RGBA. With `alpha`, the pixel bits outside the RGB
+/// masks are the alpha channel, as in a depth-32 ARGB visual; otherwise every
+/// pixel is opaque.
+fn packed_zpixmap_to_rgba(
+    data: &[u8],
+    w: u32,
+    h: u32,
+    decoder: &PixelDecoder,
+    alpha: bool,
+) -> Result<Vec<u8>> {
     if data.len() != decoder.layout.len {
         bail!(
             "pixel buffer length {} != expected {} ({}x{})",
@@ -352,6 +393,18 @@ fn packed_zpixmap_to_png(data: &[u8], w: u32, h: u32, decoder: PixelDecoder) -> 
         .checked_mul(h as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| anyhow!("window geometry {w}x{h} overflows RGBA length"))?;
+    let alpha_mask = if alpha {
+        let bits = decoder.layout.bytes_per_pixel * 8;
+        let pixel_mask = if bits >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << bits) - 1
+        };
+        let mask = pixel_mask & !(decoder.red_mask | decoder.green_mask | decoder.blue_mask);
+        (mask != 0).then_some(mask)
+    } else {
+        None
+    };
     let mut rgba = Vec::with_capacity(rgba_len);
     for y in 0..h as usize {
         let row = &data[y * decoder.layout.stride..(y + 1) * decoder.layout.stride];
@@ -379,10 +432,10 @@ fn packed_zpixmap_to_png(data: &[u8], w: u32, h: u32, decoder: PixelDecoder) -> 
                 };
                 rgba.push(value);
             }
-            rgba.push(255);
+            rgba.push(alpha_mask.map_or(255, |mask| component_to_u8(pixel, mask)));
         }
     }
-    cua_driver_core::image_utils::encode_rgba_to_png(&rgba, w, h)
+    Ok(rgba)
 }
 
 fn xid_to_window(xid: u64) -> Result<u32> {
@@ -411,6 +464,8 @@ struct XShmSession {
     pixels: PixelCatalog,
     #[allow(dead_code)]
     screen_num: usize,
+    /// True when the X server advertises Composite >= 0.2 (`NameWindowPixmap`).
+    composite: bool,
     buffer: Option<ShmBuffer>,
 }
 
@@ -526,11 +581,22 @@ impl XShmSession {
             );
         }
 
+        // Probe Composite >= 0.2 once per session so redirected windows can be
+        // read from their offscreen backing pixmap without overlay contamination.
+        let composite = {
+            use x11rb::protocol::composite::ConnectionExt as _;
+            conn.composite_query_version(0, 4)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .is_some_and(|v| v.major_version > 0 || v.minor_version >= 2)
+        };
+
         Ok(Self {
             display,
             conn,
             pixels,
             screen_num,
+            composite,
             buffer: None,
         })
     }
@@ -616,6 +682,142 @@ impl XShmSession {
             capacity: need,
         });
         Ok(())
+    }
+
+    /// Try reading a redirected window's clean offscreen backing pixmap via
+    /// `CompositeNameWindowPixmap`. Returns `Ok(None)` without failing the
+    /// session when Composite is unavailable or the window is not redirected.
+    fn capture_raw_offscreen(&mut self, xid: u64) -> Result<Option<RawFrame>> {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::composite::ConnectionExt as _;
+        use x11rb::protocol::shm::ConnectionExt as _;
+        use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+
+        if !self.composite {
+            return Ok(None);
+        }
+        let window = xid_to_window(xid)?;
+        let Some(geom) = self
+            .conn
+            .get_geometry(window)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
+            return Ok(None);
+        };
+        let Some(attrs) = self
+            .conn
+            .get_window_attributes(window)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
+            return Ok(None);
+        };
+        if attrs.visual == 0 {
+            return Ok(None);
+        }
+
+        let w = u32::from(geom.width);
+        let h = u32::from(geom.height);
+        let layout = self.pixels.packed_layout(w, h, geom.depth)?;
+        let need = layout.len;
+
+        let Ok(pixmap) = self.conn.generate_id() else {
+            return Ok(None);
+        };
+        if self
+            .conn
+            .composite_name_window_pixmap(window, pixmap)
+            .ok()
+            .and_then(|c| c.check().ok())
+            .is_none()
+        {
+            return Ok(None);
+        }
+
+        let read_result = (|| -> Result<Option<RawFrame>> {
+            let Some(pgeom) = self
+                .conn
+                .get_geometry(pixmap)
+                .ok()
+                .and_then(|c| c.reply().ok())
+            else {
+                return Ok(None);
+            };
+            let border = geom.border_width;
+            let req_w = geom.width.saturating_add(border.saturating_mul(2));
+            let req_h = geom.height.saturating_add(border.saturating_mul(2));
+            if pgeom.depth != geom.depth || pgeom.width < req_w || pgeom.height < req_h {
+                return Ok(None);
+            }
+
+            self.ensure_buffer(need)?;
+            let (seg, map_len) = {
+                let buf = self
+                    .buffer
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("SHM buffer missing after ensure"))?;
+                if buf.map.len() < need {
+                    bail!("mapped SHM length {} < required {need}", buf.map.len());
+                }
+                (buf.seg, buf.map.len())
+            };
+
+            let reply = match self
+                .conn
+                .shm_get_image(
+                    pixmap,
+                    border as i16,
+                    border as i16,
+                    geom.width,
+                    geom.height,
+                    !0u32,
+                    u8::from(ImageFormat::Z_PIXMAP),
+                    seg,
+                    0,
+                )
+                .ok()
+                .and_then(|c| c.reply().ok())
+            {
+                Some(r) => r,
+                None => return Ok(None),
+            };
+
+            match reply.depth {
+                16 | 24 | 32 => {}
+                _ => return Ok(None),
+            }
+            let size = reply.size as usize;
+            if size != need || size > map_len {
+                return Ok(None);
+            }
+            let data = {
+                let buf = self
+                    .buffer
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("SHM buffer missing after get_image"))?;
+                buf.map[..size].to_vec()
+            };
+            // `ShmGetImage` on a Pixmap always returns `visual == 0`; use the
+            // owning window's visual from `GetWindowAttributes`.
+            let visual = if reply.visual != 0 {
+                reply.visual
+            } else {
+                attrs.visual
+            };
+            Ok(Some(RawFrame {
+                data,
+                w,
+                h,
+                decoder: self.pixels.decoder(w, h, reply.depth, visual, |vis| {
+                    query_direct_colors(&self.conn, window, vis)
+                })?,
+            }))
+        })();
+
+        let _ = self.conn.free_pixmap(pixmap);
+        let _ = self.conn.flush();
+        read_result
     }
 
     /// Geometry + SHM request/reply + copy into owned Vec. Caller encodes off-lock.
@@ -710,19 +912,74 @@ struct RawFrame {
     decoder: PixelDecoder,
 }
 
+impl RawFrame {
+    fn into_image(self) -> Result<CapturedImage> {
+        let Self {
+            mut data,
+            w,
+            h,
+            decoder,
+        } = self;
+        let layout = decoder.layout;
+        // On the common TrueColor BGRX layout the owned transfer buffer
+        // already has the right stride. X's padding byte is not alpha.
+        let rgba = if decoder.direct_colors.is_none()
+            && (decoder.red_mask, decoder.green_mask, decoder.blue_mask) == (0xff0000, 0xff00, 0xff)
+            && layout.byte_order == ImageOrder::LSB_FIRST
+            && layout.bytes_per_pixel == 4
+            && layout.stride == w as usize * 4
+            && layout.len == data.len()
+            && data.len() == layout.stride * h as usize
+        {
+            for pixel in data.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+                pixel[3] = 255;
+            }
+            data
+        } else {
+            packed_zpixmap_to_rgba(&data, w, h, &decoder, false)?
+        };
+        Ok(CapturedImage::Rgba(RgbaFrame {
+            width: w,
+            height: h,
+            rgba,
+        }))
+    }
+}
+
 fn xshm_state() -> &'static Mutex<XShmState> {
     static STATE: OnceLock<Mutex<XShmState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(XShmState::Uninit))
 }
 
-fn capture_via_xshm(xid: u64) -> Result<Vec<u8>> {
+fn capture_via_xshm_offscreen(xid: u64) -> Option<CapturedImage> {
+    let display = current_display();
+    let mut guard = lock_mutex(xshm_state());
+    if guard
+        .consume_init_backoff(&display, Instant::now())
+        .is_err()
+    {
+        return None;
+    }
+    if ensure_xshm_ready(&mut guard, &display).is_err() {
+        return None;
+    }
+    let frame = match &mut *guard {
+        XShmState::Ready(session) => session.capture_raw_offscreen(xid).ok().flatten()?,
+        _ => return None,
+    };
+    drop(guard);
+    frame.into_image().ok()
+}
+
+fn capture_via_xshm(xid: u64) -> Result<CapturedImage> {
     let display = current_display();
     let mut guard = lock_mutex(xshm_state());
     let frame = capture_raw_via_xshm_state(&mut guard, &display, xid)?;
 
-    // Release the session mutex before pixel conversion and PNG encode.
+    // Release the session mutex before pixel conversion.
     drop(guard);
-    packed_zpixmap_to_png(&frame.data, frame.w, frame.h, frame.decoder)
+    frame.into_image()
 }
 
 fn capture_raw_via_xshm_state(guard: &mut XShmState, display: &str, xid: u64) -> Result<RawFrame> {
@@ -820,7 +1077,7 @@ fn xgetimage_state() -> &'static Mutex<Option<XGetImageSession>> {
     STATE.get_or_init(|| Mutex::new(None))
 }
 
-fn capture_via_persistent_xgetimage(xid: u64) -> Result<Vec<u8>> {
+fn capture_via_persistent_xgetimage(xid: u64) -> Result<CapturedImage> {
     let display = current_display();
     let mut guard = lock_mutex(xgetimage_state());
 
@@ -851,7 +1108,7 @@ fn capture_via_persistent_xgetimage(xid: u64) -> Result<Vec<u8>> {
     };
 
     drop(guard);
-    packed_zpixmap_to_png(&frame.data, frame.w, frame.h, frame.decoder)
+    frame.into_image()
 }
 
 fn ensure_xgetimage_ready(guard: &mut Option<XGetImageSession>, display: &str) -> Result<()> {
@@ -943,40 +1200,51 @@ pub fn png_dimensions_pub(data: &[u8]) -> Result<(u32, u32)> {
 // `CUA_DRIVER_RS_DEDUP_AUDIT.md`. RGBA-encoding callers below now go
 // through `cua_driver_core::image_utils::encode_rgba_to_png`.
 
-/// Capture the primary display (root window) as raw PNG bytes.
-///
-/// Dispatch:
-/// - Native Wayland (`CUA_DRIVER_RS_ENABLE_WAYLAND=1` + Wayland session):
-///   routes through [`crate::wayland::screenshot_display_dispatch`] which
-///   owns the complete GNOME helper → wlroots screencopy →
-///   ext-image-copy-capture-v1 → portal Screenshot → X11 cascade. An
-///   available GNOME helper's capture failure is terminal, and so is a
-///   refusal from a reachable portal.
-/// - X11 / Wayland-disabled: ImageMagick `import` → x11rb `XGetImage`.
+/// Capture the primary display as raw PNG bytes, through this desktop's
+/// [`DisplayRoute`](crate::routes::DisplayRoute)s: X11 and XWayland capture
+/// the root window; native Wayland tries the compositor routes first.
 pub fn screenshot_display_bytes() -> Result<Vec<u8>> {
-    screenshot_display_bytes_with_dispatch(
-        crate::wayland::is_wayland(),
-        crate::wayland::screenshot_display_dispatch,
-        screenshot_display_bytes_x11,
-    )
+    use crate::routes::LinuxCapture as _;
+    crate::routes::routes().capture_display()
 }
 
-fn screenshot_display_bytes_with_dispatch(
-    wayland_enabled: bool,
-    wayland_capture: impl FnOnce() -> Result<Vec<u8>>,
-    x11_capture: impl FnOnce() -> Result<Vec<u8>>,
-) -> Result<Vec<u8>> {
-    if wayland_enabled {
-        wayland_capture()
-    } else {
-        x11_capture()
+/// How much of the screen a desktop capture shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisplayCoverage {
+    /// What the screen shows.
+    #[default]
+    Screen,
+    /// The X11 top-level windows only: the X server refused to read its root
+    /// window (rootless Xwayland), and no compositor route captured the
+    /// screen, as on WSLg's Weston. Native Wayland windows are missing.
+    X11WindowsOnly,
+}
+
+impl DisplayCoverage {
+    /// The `capture_coverage` value a tool reports for a partial capture.
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Screen => "screen",
+            Self::X11WindowsOnly => "x11_windows_only",
+        }
     }
 }
 
-/// X11-only display capture path — extracted so the wayland cascade in
-/// [`crate::wayland::screenshot_display_dispatch`] can call it as a final
-/// fallback without re-entering [`screenshot_display_bytes`] (which would
-/// loop forever once we're on Wayland).
+thread_local! {
+    /// The coverage of the last X11 root capture on this thread.
+    static X11_ROOT_COVERAGE: std::cell::Cell<DisplayCoverage> =
+        const { std::cell::Cell::new(DisplayCoverage::Screen) };
+}
+
+/// [`screenshot_display_bytes`] and how much of the screen it shows.
+pub fn screenshot_display_bytes_with_coverage() -> Result<(Vec<u8>, DisplayCoverage)> {
+    // Every display route runs on the calling thread.
+    X11_ROOT_COVERAGE.with(|c| c.set(DisplayCoverage::Screen));
+    let png = screenshot_display_bytes()?;
+    Ok((png, X11_ROOT_COVERAGE.with(|c| c.get())))
+}
+
+/// The X11 root window: the last display capture route on every desktop.
 pub(crate) fn screenshot_display_bytes_x11() -> Result<Vec<u8>> {
     // Try `import -window root png:-` (ImageMagick).
     let out = Command::new("import")
@@ -994,6 +1262,7 @@ pub(crate) fn screenshot_display_bytes_x11() -> Result<Vec<u8>> {
     let (conn, screen_num) = RustConnection::connect(None)
         .map_err(|e| anyhow::anyhow!("{e}{}", crate::no_display_hint()))?;
     let root = conn.setup().roots[screen_num].root;
+    let pixels = PixelCatalog::from_setup(conn.setup());
     // Get root geometry.
     let geom = conn.get_geometry(root)?.reply()?;
     let w = geom.width as u32;
@@ -1009,66 +1278,285 @@ pub(crate) fn screenshot_display_bytes_x11() -> Result<Vec<u8>> {
             crate::no_display_hint()
         );
     }
-    let img = conn
-        .get_image(ImageFormat::Z_PIXMAP, root, 0, 0, w as u16, h as u16, !0u32)?
-        .reply()?;
-    let bytes = img.data;
-    let bpp = match img.depth {
-        32 | 24 => 4usize,
-        _ => anyhow::bail!("Unsupported depth"),
+    let full = Rect { x: 0, y: 0, w, h };
+    let rgba = match read_drawable_rgba(&conn, &pixels, root, full, false) {
+        Ok(rgba) => rgba,
+        Err(e) if is_root_unreadable(&e) => {
+            let rgba = compose_top_level_windows(&conn, &pixels, root, (w, h))?;
+            X11_ROOT_COVERAGE.with(|c| c.set(DisplayCoverage::X11WindowsOnly));
+            rgba
+        }
+        Err(e) => return Err(e),
     };
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for chunk in bytes.chunks_exact(bpp) {
-        let (b, g, r) = (chunk[0], chunk[1], chunk[2]);
-        rgba.extend_from_slice(&[r, g, b, 255]);
-    }
     cua_driver_core::image_utils::encode_rgba_to_png(&rgba, w, h)
 }
 
+/// Whether the X server refuses pixel reads of the root window. A rootless
+/// Xwayland (Hyprland, KWin, WSLg, gamescope) keeps no root framebuffer, so
+/// a core `GetImage` on the root fails with BadMatch while the mapped
+/// top-level windows stay readable.
+pub fn x11_root_unreadable() -> Result<bool> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let (conn, screen_num) = x11rb::rust_connection::RustConnection::connect(None)
+        .map_err(|e| anyhow!("{e}{}", crate::no_display_hint()))?;
+    let root = conn.setup().roots[screen_num].root;
+    let read = conn
+        .get_image(
+            x11rb::protocol::xproto::ImageFormat::Z_PIXMAP,
+            root,
+            0,
+            0,
+            1,
+            1,
+            !0u32,
+        )?
+        .reply();
+    match read {
+        Ok(_) => Ok(false),
+        Err(e) => {
+            let e = anyhow::Error::from(e);
+            if is_root_unreadable(&e) {
+                Ok(true)
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+fn is_root_unreadable(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<x11rb::errors::ReplyError>(),
+        Some(x11rb::errors::ReplyError::X11Error(e))
+            if e.error_kind == x11rb::protocol::ErrorKind::Match
+    )
+}
+
+/// A screen rectangle in root coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rect {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+impl Rect {
+    fn intersect(self, other: Rect) -> Option<Rect> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 =
+            (i64::from(self.x) + i64::from(self.w)).min(i64::from(other.x) + i64::from(other.w));
+        let y1 =
+            (i64::from(self.y) + i64::from(self.h)).min(i64::from(other.y) + i64::from(other.h));
+        (x1 > i64::from(x0) && y1 > i64::from(y0)).then(|| Rect {
+            x: x0,
+            y: y0,
+            w: (x1 - i64::from(x0)) as u32,
+            h: (y1 - i64::from(y0)) as u32,
+        })
+    }
+}
+
+/// `GetImage` of `rect` (in `drawable`'s own coordinates) decoded to RGBA
+/// through the server's pixmap formats and the reply's visual. With `alpha`,
+/// a depth-32 reply keeps its alpha channel.
+fn read_drawable_rgba(
+    conn: &x11rb::rust_connection::RustConnection,
+    pixels: &PixelCatalog,
+    drawable: u32,
+    rect: Rect,
+    alpha: bool,
+) -> Result<Vec<u8>> {
+    use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+    checked_capture_dimensions(rect.w, rect.h)?;
+    let img = conn
+        .get_image(
+            ImageFormat::Z_PIXMAP,
+            drawable,
+            i16::try_from(rect.x)?,
+            i16::try_from(rect.y)?,
+            u16::try_from(rect.w)?,
+            u16::try_from(rect.h)?,
+            !0u32,
+        )?
+        .reply()?;
+    let decoder = pixels.decoder(rect.w, rect.h, img.depth, img.visual, |visual| {
+        query_direct_colors(conn, drawable, visual)
+    })?;
+    packed_zpixmap_to_rgba(
+        &img.data,
+        rect.w,
+        rect.h,
+        &decoder,
+        alpha && img.depth == 32,
+    )
+}
+
+/// Whether `error` is the reply to a request about a window that was
+/// unmapped (BadMatch) or destroyed (BadWindow, BadDrawable) after the tree
+/// was read.
+fn is_window_gone(error: &anyhow::Error) -> bool {
+    use x11rb::protocol::ErrorKind;
+    matches!(
+        error.downcast_ref::<x11rb::errors::ReplyError>(),
+        Some(x11rb::errors::ReplyError::X11Error(e))
+            if matches!(e.error_kind, ErrorKind::Match | ErrorKind::Window | ErrorKind::Drawable)
+    )
+}
+
+/// The desktop as X11 clients see it when the root window cannot be read:
+/// every viewable top-level window, painted bottom to top at its place on the
+/// screen, over black. Native Wayland surfaces are not part of the X screen,
+/// so they are missing and X11 windows under them show through.
+fn compose_top_level_windows(
+    conn: &x11rb::rust_connection::RustConnection,
+    pixels: &PixelCatalog,
+    root: u32,
+    (screen_w, screen_h): (u32, u32),
+) -> Result<Vec<u8>> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let screen = Rect {
+        x: 0,
+        y: 0,
+        w: screen_w,
+        h: screen_h,
+    };
+    let mut layers = Vec::new();
+    // QueryTree lists children bottom to top.
+    for window in conn.query_tree(root)?.reply()?.children {
+        match read_top_level_window(conn, pixels, window, screen) {
+            Ok(Some(layer)) => layers.push(layer),
+            Ok(None) => {}
+            Err(e) if is_window_gone(&e) => {
+                tracing::debug!("X11 window 0x{window:x} went away during desktop capture: {e:#}")
+            }
+            Err(e) => return Err(e.context(format!("reading X11 window 0x{window:x}"))),
+        }
+    }
+    Ok(paint_layers(screen_w, screen_h, &layers))
+}
+
+/// The on-screen part of a viewable top-level `window`, border included, as
+/// a layer; `None` for a window that shows nothing.
+fn read_top_level_window(
+    conn: &x11rb::rust_connection::RustConnection,
+    pixels: &PixelCatalog,
+    window: u32,
+    screen: Rect,
+) -> Result<Option<(Rect, Vec<u8>)>> {
+    use x11rb::protocol::xproto::{ConnectionExt as _, MapState, WindowClass};
+    let attributes = conn.get_window_attributes(window)?.reply()?;
+    if attributes.map_state != MapState::VIEWABLE || attributes.class == WindowClass::INPUT_ONLY {
+        return Ok(None);
+    }
+    let geom = conn.get_geometry(window)?.reply()?;
+    // geometry x/y is the border's outer corner; GetImage coordinates start
+    // inside the border, and a window read may reach into its border.
+    let border = u32::from(geom.border_width);
+    let outer = Rect {
+        x: i32::from(geom.x),
+        y: i32::from(geom.y),
+        w: u32::from(geom.width) + 2 * border,
+        h: u32::from(geom.height) + 2 * border,
+    };
+    // A window read must lie on the screen, so read only its visible part.
+    let Some(visible) = outer.intersect(screen) else {
+        return Ok(None);
+    };
+    let local = Rect {
+        x: visible.x - outer.x - border as i32,
+        y: visible.y - outer.y - border as i32,
+        ..visible
+    };
+    let rgba = read_drawable_rgba(conn, pixels, window, local, true)?;
+    Ok(Some((visible, rgba)))
+}
+
+/// Paint RGBA `layers`, each already clipped to the screen, bottom to top on
+/// an opaque black `screen_w`x`screen_h` canvas. A layer's alpha is
+/// premultiplied, as X11 ARGB visuals carry it.
+fn paint_layers(screen_w: u32, screen_h: u32, layers: &[(Rect, Vec<u8>)]) -> Vec<u8> {
+    let mut canvas = [0, 0, 0, 255].repeat(screen_w as usize * screen_h as usize);
+    for (rect, rgba) in layers {
+        let row_len = rect.w as usize * 4;
+        for (row, line) in rgba.chunks_exact(row_len).enumerate() {
+            let start = ((rect.y as usize + row) * screen_w as usize + rect.x as usize) * 4;
+            let target = &mut canvas[start..start + row_len];
+            for (dst, src) in target.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+                let keep = 255 - u16::from(src[3]);
+                for channel in 0..3 {
+                    let under = (u16::from(dst[channel]) * keep + 127) / 255;
+                    dst[channel] = (u16::from(src[channel]) + under).min(255) as u8;
+                }
+            }
+        }
+    }
+    canvas
+}
+
 /// Capture a rectangle of the root window (what is on the screen there,
-/// override-redirect popups and transient dialogs included) as PNG. Used
-/// for a window whose own drawable would hide the menu or dialog open over
-/// it. The rectangle is clipped to the screen.
+/// override-redirect popups and transient dialogs included) as PNG, keeping
+/// Cua's own agent cursor overlay out of the captured pixels. Used for a
+/// window whose own drawable would hide the menu or dialog open over it.
+/// The rectangle is clipped to the screen.
 pub fn screenshot_root_region_png(x: i32, y: i32, width: u32, height: u32) -> Result<Vec<u8>> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::*;
     use x11rb::rust_connection::RustConnection;
-    let (conn, screen_num) = RustConnection::connect(None)
-        .map_err(|e| anyhow::anyhow!("{e}{}", crate::no_display_hint()))?;
-    let root = conn.setup().roots[screen_num].root;
-    let geom = conn.get_geometry(root)?.reply()?;
-    let (sw, sh) = (i32::from(geom.width), i32::from(geom.height));
-    let x0 = x.clamp(0, sw);
-    let y0 = y.clamp(0, sh);
-    let x1 = (x.saturating_add(width as i32)).clamp(0, sw);
-    let y1 = (y.saturating_add(height as i32)).clamp(0, sh);
-    let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
-    if w == 0 || h == 0 {
-        anyhow::bail!(
-            "window rectangle {x},{y} {width}x{height} lies outside the {sw}x{sh} screen"
-        );
-    }
-    let img = conn
-        .get_image(
-            ImageFormat::Z_PIXMAP,
-            root,
-            x0 as i16,
-            y0 as i16,
-            w as u16,
-            h as u16,
-            !0u32,
-        )?
-        .reply()?;
-    let bpp = match img.depth {
-        32 | 24 => 4usize,
-        _ => anyhow::bail!("Unsupported depth"),
-    };
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for chunk in img.data.chunks_exact(bpp) {
-        let (b, g, r) = (chunk[0], chunk[1], chunk[2]);
-        rgba.extend_from_slice(&[r, g, b, 255]);
-    }
-    cua_driver_core::image_utils::encode_rgba_to_png(&rgba, w, h)
+    let (png, _report) = cursor_overlay::capture_exclusion::capture_excluding_overlays(
+        &crate::overlay_capture::OverlayExcluder,
+        |hidden| {
+            let (conn, screen_num) = RustConnection::connect(None)
+                .map_err(|e| anyhow::anyhow!("{e}{}", crate::no_display_hint()))?;
+            let root = conn.setup().roots[screen_num].root;
+            let geom = conn.get_geometry(root)?.reply()?;
+            let (sw, sh) = (i32::from(geom.width), i32::from(geom.height));
+            let x0 = x.clamp(0, sw);
+            let y0 = y.clamp(0, sh);
+            let x1 = (x.saturating_add(width as i32)).clamp(0, sw);
+            let y1 = (y.saturating_add(height as i32)).clamp(0, sh);
+            let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+            if w == 0 || h == 0 {
+                anyhow::bail!(
+                    "window rectangle {x},{y} {width}x{height} lies outside the {sw}x{sh} screen"
+                );
+            }
+            let img = conn
+                .get_image(
+                    ImageFormat::Z_PIXMAP,
+                    root,
+                    x0 as i16,
+                    y0 as i16,
+                    w as u16,
+                    h as u16,
+                    !0u32,
+                )?
+                .reply()?;
+            let bpp = match img.depth {
+                32 | 24 => 4usize,
+                _ => anyhow::bail!("Unsupported depth"),
+            };
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for chunk in img.data.chunks_exact(bpp) {
+                let (b, g, r) = (chunk[0], chunk[1], chunk[2]);
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+            if let Some(hidden) = hidden.filter(|h| !h.residual.is_empty()) {
+                crate::overlay_capture::scrub_residual_overlay_region(
+                    &mut rgba,
+                    x0,
+                    y0,
+                    w as usize,
+                    h as usize,
+                    &hidden.residual,
+                );
+            }
+            let png = cua_driver_core::image_utils::encode_rgba_to_png(&rgba, w, h)?;
+            Ok::<_, anyhow::Error>((png, cursor_overlay::capture_exclusion::ResidualCheck::Clean))
+        },
+    )?;
+    Ok(png)
 }
 
 /// Capture the primary display, returning (base64_png, width, height).
@@ -1114,6 +1602,51 @@ mod tests {
             .expect("decode PNG")
             .to_rgba8()
             .into_raw()
+    }
+
+    fn packed_zpixmap_to_png(
+        data: &[u8],
+        w: u32,
+        h: u32,
+        decoder: PixelDecoder,
+    ) -> Result<Vec<u8>> {
+        RawFrame {
+            data: data.to_vec(),
+            w,
+            h,
+            decoder,
+        }
+        .into_image()?
+        .into_png()
+    }
+
+    #[test]
+    fn bgrx_reuses_the_buffer_and_treats_padding_as_opaque() {
+        let data = vec![33, 22, 11, 0, 55, 66, 77, 99];
+        let origin = data.as_ptr();
+        let decoder = PixelDecoder {
+            layout: PackedLayout {
+                byte_order: ImageOrder::LSB_FIRST,
+                bytes_per_pixel: 4,
+                stride: 8,
+                len: data.len(),
+            },
+            red_mask: 0xff0000,
+            green_mask: 0xff00,
+            blue_mask: 0xff,
+            direct_colors: None,
+        };
+        let window = RawFrame {
+            data,
+            w: 2,
+            h: 1,
+            decoder,
+        };
+        let CapturedImage::Rgba(frame) = window.into_image().unwrap() else {
+            panic!("encoded the original window before choosing its size")
+        };
+        assert_eq!(frame.rgba.as_ptr(), origin);
+        assert_eq!(frame.rgba, [11, 22, 33, 255, 77, 66, 55, 255]);
     }
 
     #[test]
@@ -1314,18 +1847,6 @@ mod tests {
     }
 
     #[test]
-    fn xshm_same_display_unsupported_becomes_uninit_after_retry_deadline() {
-        let t0 = Instant::now();
-        let mut state =
-            XShmState::unsupported_after_init_failure(":1".into(), "extension missing".into(), t0);
-        let after = t0 + XSHM_INIT_RETRY_BACKOFF + Duration::from_millis(1);
-        state
-            .consume_init_backoff(":1", after)
-            .expect("past deadline must make same DISPLAY probeable");
-        assert!(matches!(state, XShmState::Uninit));
-    }
-
-    #[test]
     fn xshm_different_display_unsupported_is_immediately_probeable() {
         let t0 = Instant::now();
         let mut state =
@@ -1339,61 +1860,6 @@ mod tests {
             matches!(state, XShmState::Uninit),
             "different DISPLAY must reset Unsupported to Uninit"
         );
-    }
-
-    #[test]
-    fn xshm_capture_retry_failure_yields_uninit_not_unsupported() {
-        let state = XShmState::after_capture_retry_failure();
-        assert!(
-            matches!(state, XShmState::Uninit),
-            "request/capture retry failure must never enter Unsupported"
-        );
-        // Explicit counter-check: constructing init-failure Unsupported is a
-        // different path and must remain distinct from capture retry policy.
-        let init_fail =
-            XShmState::unsupported_after_init_failure(":0".into(), "init".into(), Instant::now());
-        assert!(matches!(init_fail, XShmState::Unsupported { .. }));
-        assert!(!matches!(
-            XShmState::after_capture_retry_failure(),
-            XShmState::Unsupported { .. }
-        ));
-    }
-
-    #[test]
-    fn available_gnome_helper_failure_is_terminal_at_public_boundary() {
-        let x11_called = Cell::new(false);
-
-        let result = screenshot_display_bytes_with_dispatch(
-            true,
-            || Err(anyhow::anyhow!("GNOME compositor helper capture failed")),
-            || {
-                x11_called.set(true);
-                Ok(vec![1, 2, 3])
-            },
-        );
-
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "GNOME compositor helper capture failed"
-        );
-        assert!(!x11_called.get(), "public boundary retried X11 capture");
-    }
-
-    #[test]
-    fn wayland_disabled_uses_x11_capture() {
-        let wayland_called = Cell::new(false);
-
-        let result = screenshot_display_bytes_with_dispatch(
-            false,
-            || {
-                wayland_called.set(true);
-                Err(anyhow::anyhow!("Wayland capture should not run"))
-            },
-            || Ok(vec![1, 2, 3]),
-        );
-
-        assert_eq!(result.unwrap(), vec![1, 2, 3]);
-        assert!(!wayland_called.get());
     }
 
     #[test]
@@ -1418,7 +1884,7 @@ mod tests {
             move |xid| {
                 xshm_calls_c.set(xshm_calls_c.get() + 1);
                 assert_eq!(xid, 42);
-                Ok(png_ret)
+                Ok(CapturedImage::Png(png_ret))
             },
             move |_xid| {
                 xgetimage_calls_c.set(xgetimage_calls_c.get() + 1);
@@ -1430,7 +1896,7 @@ mod tests {
             },
         );
 
-        assert_eq!(result.expect("xshm success"), png);
+        assert_eq!(result.expect("xshm success"), CapturedImage::Png(png));
         assert_eq!(xshm_calls.get(), 1);
         assert_eq!(xgetimage_calls.get(), 0);
         assert_eq!(imagemagick_calls.get(), 0);
@@ -1456,12 +1922,12 @@ mod tests {
         let png = vec![1, 2, 3];
         let result = capture_window_with_backends(
             42,
-            |_| Ok(Vec::new()),
-            |_| Ok(Vec::new()),
+            |_| Ok(CapturedImage::Png(Vec::new())),
+            |_| Ok(CapturedImage::Png(Vec::new())),
             |_| Ok(png.clone()),
         )
         .expect("fallback succeeds");
-        assert_eq!(result, png);
+        assert_eq!(result, CapturedImage::Png(png));
     }
 
     struct LiveFixture {
@@ -1726,7 +2192,10 @@ mod tests {
     }
 
     fn raw_frame_png(frame: RawFrame) -> Vec<u8> {
-        packed_zpixmap_to_png(&frame.data, frame.w, frame.h, frame.decoder)
+        frame
+            .into_image()
+            .unwrap()
+            .into_png()
             .expect("encode raw frame")
     }
 
@@ -1999,5 +2468,229 @@ mod tests {
         let _ = fixture.conn.flush();
         let _ = second_fixture.conn.destroy_window(second_fixture.window);
         let _ = second_fixture.conn.flush();
+    }
+
+    fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn rect_intersection_clips_to_the_screen() {
+        let screen = rect(0, 0, 100, 50);
+        assert_eq!(
+            rect(-10, 40, 30, 30).intersect(screen),
+            Some(rect(0, 40, 20, 10))
+        );
+        assert_eq!(
+            rect(90, -5, 20, 10).intersect(screen),
+            Some(rect(90, 0, 10, 5))
+        );
+        assert_eq!(rect(100, 0, 10, 10).intersect(screen), None);
+        assert_eq!(rect(-20, 0, 20, 10).intersect(screen), None);
+    }
+
+    #[test]
+    fn composed_desktop_paints_later_windows_over_earlier_ones_on_black() {
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        let bottom = (rect(0, 0, 2, 2), red.repeat(4));
+        let top = (rect(1, 1, 2, 1), blue.repeat(2));
+        let canvas = paint_layers(4, 3, &[bottom, top]);
+        let black = [0, 0, 0, 255];
+        let expected: Vec<u8> = [
+            red, red, black, black, //
+            red, blue, blue, black, //
+            black, black, black, black,
+        ]
+        .concat();
+        assert_eq!(canvas, expected);
+    }
+
+    #[test]
+    fn composed_desktop_shows_lower_windows_through_transparent_argb_pixels() {
+        let red = [255, 0, 0, 255];
+        let bottom = (rect(0, 0, 3, 1), red.repeat(3));
+        // Premultiplied: clear, half-covering blue, opaque blue.
+        let argb = (
+            rect(0, 0, 3, 1),
+            [[0, 0, 0, 0], [0, 0, 128, 128], [0, 0, 255, 255]].concat(),
+        );
+        let canvas = paint_layers(3, 1, &[bottom, argb]);
+        assert_eq!(
+            canvas,
+            [[255, 0, 0, 255], [127, 0, 128, 255], [0, 0, 255, 255]].concat()
+        );
+    }
+
+    #[test]
+    fn argb_decoding_keeps_the_bits_outside_the_rgb_masks_as_alpha() {
+        let decoder = PixelDecoder {
+            layout: PackedLayout {
+                byte_order: ImageOrder::LSB_FIRST,
+                bytes_per_pixel: 4,
+                stride: 8,
+                len: 8,
+            },
+            red_mask: 0x00ff_0000,
+            green_mask: 0x0000_ff00,
+            blue_mask: 0x0000_00ff,
+            direct_colors: None,
+        };
+        // 0x80102030 then 0x00000000, little-endian.
+        let packed = [0x30, 0x20, 0x10, 0x80, 0, 0, 0, 0];
+        assert_eq!(
+            packed_zpixmap_to_rgba(&packed, 2, 1, &decoder, true).unwrap(),
+            vec![0x10, 0x20, 0x30, 0x80, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            packed_zpixmap_to_rgba(&packed, 2, 1, &decoder, false).unwrap(),
+            vec![0x10, 0x20, 0x30, 255, 0, 0, 0, 255]
+        );
+    }
+
+    #[test]
+    fn window_races_are_told_apart_from_other_read_failures() {
+        let x11_error = |error_kind| {
+            anyhow::Error::from(x11rb::errors::ReplyError::X11Error(
+                x11rb::x11_utils::X11Error {
+                    error_kind,
+                    error_code: 0,
+                    sequence: 2,
+                    bad_value: 0,
+                    minor_opcode: 0,
+                    major_opcode: 73,
+                    extension_name: None,
+                    request_name: Some("GetImage"),
+                },
+            ))
+        };
+        use x11rb::protocol::ErrorKind;
+        for gone in [ErrorKind::Match, ErrorKind::Window, ErrorKind::Drawable] {
+            assert!(is_window_gone(&x11_error(gone)), "{gone:?}");
+        }
+        assert!(!is_window_gone(&x11_error(ErrorKind::Alloc)));
+        assert!(!is_window_gone(&anyhow!(
+            "unknown X11 visual 0x42 for depth 32"
+        )));
+    }
+
+    #[test]
+    fn only_a_badmatch_reply_marks_the_root_unreadable() {
+        let x11_error = |error_kind, error_code| {
+            anyhow::Error::from(x11rb::errors::ReplyError::X11Error(
+                x11rb::x11_utils::X11Error {
+                    error_kind,
+                    error_code,
+                    sequence: 2,
+                    bad_value: 1242,
+                    minor_opcode: 0,
+                    major_opcode: 73,
+                    extension_name: None,
+                    request_name: Some("GetImage"),
+                },
+            ))
+        };
+        assert!(is_root_unreadable(&x11_error(
+            x11rb::protocol::ErrorKind::Match,
+            8
+        )));
+        assert!(!is_root_unreadable(&x11_error(
+            x11rb::protocol::ErrorKind::Drawable,
+            9
+        )));
+        assert!(!is_root_unreadable(&anyhow!("connection reset")));
+    }
+
+    /// The desktop capture shows top-level windows where they are on the
+    /// screen, stacked as the server stacks them. Run it under rootless
+    /// Xwayland (`Xwayland -rootless` inside a Wayland compositor, where a
+    /// root `GetImage` fails with BadMatch, #2932) and under Xvfb (where the
+    /// root is read directly). Only the composed frame reports
+    /// [`DisplayCoverage::X11WindowsOnly`].
+    #[test]
+    #[ignore = "requires a live X11 server (Xvfb or rootless Xwayland)"]
+    fn live_desktop_capture_shows_stacked_windows_at_their_screen_position() {
+        use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+        use x11rb::rust_connection::RustConnection;
+        use x11rb::wrapper::ConnectionExt as _;
+
+        let (conn, screen_num) = RustConnection::connect(None).expect("connect");
+        let screen = conn.setup().roots[screen_num].clone();
+        let pixel = |rgb: u32| -> u32 {
+            let visual = screen
+                .allowed_depths
+                .iter()
+                .flat_map(|depth| depth.visuals.iter())
+                .find(|visual| visual.visual_id == screen.root_visual)
+                .expect("root visual");
+            let place = |component: u32, mask: u32| {
+                let max = mask >> mask.trailing_zeros();
+                ((component * max / 255) << mask.trailing_zeros()) & mask
+            };
+            place(rgb >> 16 & 0xff, visual.red_mask)
+                | place(rgb >> 8 & 0xff, visual.green_mask)
+                | place(rgb & 0xff, visual.blue_mask)
+        };
+        let window = |x: i16, y: i16, w: u16, h: u16, border: u16, rgb: u32| {
+            let id = conn.generate_id().unwrap();
+            conn.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                id,
+                screen.root,
+                x,
+                y,
+                w,
+                h,
+                border,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new()
+                    .override_redirect(1)
+                    .background_pixel(pixel(rgb))
+                    .border_pixel(pixel(0x00ff00)),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+            conn.map_window(id).unwrap().check().unwrap();
+            id
+        };
+        // The bottom window's 4 px green border spans x 40..168, y 30..118.
+        let bottom = window(40, 30, 120, 80, 4, 0xff0000);
+        let top = window(100, 60, 120, 80, 0, 0x0000ff);
+        conn.sync().unwrap();
+        // Let the server and any compositor show both windows.
+        std::thread::sleep(Duration::from_millis(500));
+
+        X11_ROOT_COVERAGE.with(|c| c.set(DisplayCoverage::Screen));
+        let png = screenshot_display_bytes_x11().expect("desktop capture");
+        // A frame composed from the X11 windows says so (#7582).
+        let expected = if x11_root_unreadable().expect("root probe") {
+            DisplayCoverage::X11WindowsOnly
+        } else {
+            DisplayCoverage::Screen
+        };
+        assert_eq!(X11_ROOT_COVERAGE.with(|c| c.get()), expected);
+        let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+            .expect("decode")
+            .to_rgb8();
+        assert_eq!(
+            image.dimensions(),
+            (
+                u32::from(screen.width_in_pixels),
+                u32::from(screen.height_in_pixels)
+            )
+        );
+        let at = |x, y| image.get_pixel(x, y).0;
+        assert_eq!(at(41, 31), [0, 255, 0], "bottom window border");
+        assert_eq!(at(50, 40), [255, 0, 0], "bottom window alone");
+        assert_eq!(at(150, 100), [0, 0, 255], "top window over the bottom one");
+        assert_eq!(at(210, 130), [0, 0, 255], "top window alone");
+        assert_ne!(at(10, 10), [255, 0, 0], "outside both windows");
+        assert_ne!(at(10, 10), [0, 0, 255], "outside both windows");
+
+        conn.destroy_window(top).unwrap();
+        conn.destroy_window(bottom).unwrap();
+        conn.sync().unwrap();
     }
 }

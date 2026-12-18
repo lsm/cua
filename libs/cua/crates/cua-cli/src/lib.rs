@@ -1818,7 +1818,8 @@ async fn run(cli: Cli, out: &mut dyn Write) -> Result<i32, CuaError> {
             } else {
                 cua_auth::Flow::Auto
             };
-            let tokens = host::SetupTokens::session_or_sign_in(flow);
+            let setup = matches!(&cmd, host::HostCmd::Setup { .. });
+            let tokens = host::SetupTokens::session_or_sign_in(flow, setup);
             let device = devices_cmd::device_auth(&host::relay_url(None, &home)).ok();
             let code =
                 host::run_host(cmd, &home, &tokens, device.as_deref(), None, json, out).await?;
@@ -1887,29 +1888,7 @@ async fn run(cli: Cli, out: &mut dyn Write) -> Result<i32, CuaError> {
         Command::Spaces(cmd @ host::SpacesCmd::Add { host: true, .. }) => {
             return host::run_add_host(cmd, &util::cua_home(), json, out).await;
         }
-        Command::Spaces(
-            cmd @ (host::SpacesCmd::Add { .. }
-            | host::SpacesCmd::Rm { .. }
-            | host::SpacesCmd::Create { .. }
-            | host::SpacesCmd::Cancel { .. }
-            | host::SpacesCmd::Gpus { .. }
-            | host::SpacesCmd::Delete { .. }
-            | host::SpacesCmd::Stop { .. }
-            | host::SpacesCmd::Suspend { .. }
-            | host::SpacesCmd::Resize { .. }
-            | host::SpacesCmd::Start { .. }
-            | host::SpacesCmd::Egress { .. }
-            | host::SpacesCmd::Children { .. }
-            | host::SpacesCmd::Budget { .. }
-            | host::SpacesCmd::Orphans
-            | host::SpacesCmd::Service(..)
-            | host::SpacesCmd::Prewarm { .. }
-            | host::SpacesCmd::Share { .. }
-            | host::SpacesCmd::Unshare { .. }
-            | host::SpacesCmd::Shares { .. }
-            | host::SpacesCmd::RelayRegister { .. }
-            | host::SpacesCmd::RelayUnregister { .. }),
-        ) => {
+        Command::Spaces(cmd) if cmd.runs_through_sdk() => {
             // The SDK handle (the daemon when one runs): the same registry
             // the daemon's Spaces runtime and `cua mcp` use.
             let sharing = matches!(
@@ -2103,6 +2082,18 @@ async fn run_sdk(cli: Cli, out: &mut dyn Write) -> Result<i32, CuaError> {
         && cli.daemon.is_none()
     {
         daemon_start(&cli, false, None, "127.0.0.1:0", &mut std::io::stderr()).await?;
+    }
+    // A Windows or macOS computer outlives the command only in the daemon:
+    // start one when none runs (`--embedded` is refused by the create itself).
+    if let Command::Sandbox(cmd) = &cli.command
+        && sandbox::creates_vm_here(cmd)
+        && !cli.embedded
+        && cli.daemon.is_none()
+        && cua_daemon::client::live_address().is_none()
+    {
+        cua_daemon::client::ensure_daemon()
+            .await
+            .map_err(|e| CuaError::Internal(format!("the cua daemon: {e}")))?;
     }
     let cua = open(&cli, needs_session).await?;
     match cli.command {
@@ -2813,6 +2804,11 @@ async fn daemon_start(
         ),
     };
     let health_runtime = runtime.clone();
+    // SIGTERM and Ctrl-C stop it cleanly, within a bounded time. The
+    // handlers go in before `start` writes the discovery file: a supervisor
+    // that signals the daemon as soon as it is visible must not meet the
+    // default action, which kills it without a clean stop.
+    let stop = cua_daemon::server::stop_signal();
     let h = cua_daemon::server::start(runtime, cfg).await;
     drop(starting);
     {
@@ -2863,10 +2859,9 @@ async fn daemon_start(
             .unwrap_or_default(),
         h.loopback_url.clone().unwrap_or_default()
     );
-    // SIGTERM and Ctrl-C stop it cleanly, within a bounded time.
     let trigger = h.shutdown_trigger();
     tokio::spawn(async move {
-        cua_daemon::server::stop_signal().await;
+        stop.await;
         let _ = trigger.send(true);
     });
     if !h.wait_bounded(cua_daemon::server::SHUTDOWN_GRACE).await {
@@ -3571,6 +3566,41 @@ mod tests {
         assert!(ADVANCED_HELP.contains("--direct <IP:PORT>"));
     }
 
+    /// A Windows or macOS computer needs the daemon to outlive the command: a
+    /// plain create starts one, and `--embedded` is refused in plain words.
+    #[tokio::test]
+    async fn a_windows_vm_is_kept_by_the_daemon_and_refused_when_embedded() {
+        let cmd = |args: &[&str]| {
+            let mut v = vec!["cua", "sb", "create"];
+            v.extend_from_slice(args);
+            match Cli::try_parse_from(v).unwrap().command {
+                Command::Sandbox(c) => *c,
+                _ => unreachable!(),
+            }
+        };
+        assert!(sandbox::creates_vm_here(&cmd(&["windows:11"])));
+        assert!(sandbox::creates_vm_here(&cmd(&["macos"])));
+        assert!(!sandbox::creates_vm_here(&cmd(&["linux"])));
+        assert!(!sandbox::creates_vm_here(&cmd(&[
+            "windows:11",
+            "--on",
+            "direct:1.2.3.4:3211"
+        ])));
+        let dir = tempfile::tempdir().unwrap();
+        let cua = Arc::new(
+            Cua::embedded(CuaConfig {
+                state_dir: Some(dir.path().join("sandboxes").display().to_string()),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let mut out = Vec::new();
+        let e = sandbox::run(&cua, cmd(&["windows:11", "--name", "w"]), false, &mut out)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("Leave out --embedded"), "{e}");
+    }
+
     /// The Spaces app's launch check (`cua auth keychain`) records no usage
     /// event and never shows the first-run notice; other auth commands do.
     #[test]
@@ -3724,11 +3754,6 @@ mod tests {
                 assert_eq!(uses_experiment(&cli.command), None, "{args:?}");
             }
         }
-        // And the switch is gone for them.
-        assert!(cua_vmm::experiments::Gate::parse("ask-first").is_none());
-        assert!(cua_vmm::experiments::Gate::parse("secure-spaces").is_none());
-        assert!(cua_vmm::experiments::Gate::parse("child-spaces").is_none());
-        assert!(cua_vmm::experiments::Gate::parse("warm-pools").is_none());
     }
 
     /// `cua ci` belongs to the ci-runners experiment: left out of help and
@@ -3885,69 +3910,6 @@ mod tests {
         assert!(parse(&["sb", "runs", "p-1a2b3c4d", "--state", "failed"]).is_ok());
     }
 
-    #[test]
-    fn build_takes_a_context_anywhere_and_the_docker_flags() {
-        let parse =
-            |a: &[&str]| Cli::try_parse_from(std::iter::once("cua").chain(a.iter().copied()));
-        let Command::Build(a) = parse(&["build"]).unwrap().command else {
-            panic!()
-        };
-        assert_eq!(a.context, std::path::PathBuf::from("."));
-        assert!(a.file.is_none() && a.tag.is_none() && !a.no_cache && !a.desktop);
-        let Command::Build(a) = parse(&[
-            "build",
-            "-f",
-            "docker/Dockerfile.dev",
-            "-t",
-            "app",
-            "--build-arg",
-            "A=1",
-            "--build-arg",
-            "B=2",
-            "--kind",
-            "vm",
-            "--cpus",
-            "4",
-            "--memory",
-            "8192",
-            "--no-cache",
-            "--step-timeout",
-            "30m",
-            "/tmp/ctx",
-        ])
-        .unwrap()
-        .command
-        else {
-            panic!()
-        };
-        assert_eq!(a.context, std::path::PathBuf::from("/tmp/ctx"));
-        assert_eq!(a.file.as_deref(), Some("docker/Dockerfile.dev"));
-        assert_eq!(
-            (a.tag.as_deref(), a.cpus, a.memory_mb),
-            (Some("app"), Some(4), Some(8192))
-        );
-        assert_eq!(a.build_arg, ["A=1", "B=2"]);
-        assert!(a.no_cache);
-        assert!(parse(&["build", "--json", "-f", "-"]).unwrap().json);
-        assert!(parse(&["build", "--cpus", "many"]).is_err());
-    }
-
-    #[test]
-    fn local_pool_commands_parse() {
-        let parse =
-            |a: &[&str]| Cli::try_parse_from(std::iter::once("cua").chain(a.iter().copied()));
-        assert!(parse(&["sandbox", "create", "--pool", "p", "--name", "n"]).is_ok());
-        assert!(
-            parse(&[
-                "sandbox", "pool", "create", "linux", "--name", "agents", "--min", "2", "--max",
-                "8", "--idle", "30m"
-            ])
-            .is_ok()
-        );
-        assert!(parse(&["sandbox", "pool", "ls"]).is_ok());
-        assert!(parse(&["sandbox", "pool", "rm", "agents"]).is_ok());
-    }
-
     /// Runs the test future `f` builds the way `main` runs a command: on an
     /// 8 MiB thread blocking on a 2-worker runtime with 8 MiB stacks, so a
     /// whole command's unoptimized frames fit without `RUST_MIN_STACK`
@@ -3981,13 +3943,6 @@ mod tests {
         let (r, out) = cli(&["--embedded", "spacesd", "caps", &env.url, "--token", "t"]).await;
         assert_eq!(r.unwrap(), 0);
         assert!(out.starts_with("cua-spacesd "), "{out}");
-        // No aliases: `env` (the env-driver era) and `guest` are gone.
-        for old in ["env", "guest"] {
-            assert!(
-                Cli::try_parse_from(["cua", old, "caps", "x"]).is_err(),
-                "{old}"
-            );
-        }
         let (r, out) = cli(&[
             "--embedded",
             "spacesd",

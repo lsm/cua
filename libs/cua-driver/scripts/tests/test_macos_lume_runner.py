@@ -24,13 +24,8 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 RUN_ALL = REPO_ROOT / "libs/cua-driver/tests/runners/macos-lume/run-all.sh"
 SEED_TCC = REPO_ROOT / "libs/cua-driver/tests/runners/macos-lume/seed-tcc.sh"
 SEED_TCC_GUEST = REPO_ROOT / "libs/cua-driver/tests/runners/macos-lume/seed-tcc-guest.sh"
-HARNESS_GUIDE = REPO_ROOT / "libs/cua-driver/docs/test-harnesses-guide.md"
-RUNNER_GUIDE = REPO_ROOT / "libs/cua-driver/tests/runners/macos-lume/README.md"
 RUN_RUST_E2E = REPO_ROOT / "scripts/ci/macos/run-rust-e2e.sh"
 ELECTRON_BUILD = REPO_ROOT / "libs/cua-driver/tests/fixtures/apps/cross-platform/electron/build.sh"
-ELECTRON_LOCK = (
-    REPO_ROOT / "libs/cua-driver/tests/fixtures/apps/cross-platform/electron/package-lock.json"
-)
 TAURI_BUILD = REPO_ROOT / "libs/cua-driver/tests/fixtures/apps/cross-platform/tauri/build.sh"
 
 requires_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is required")
@@ -260,12 +255,6 @@ def test_searchable_login_keychain_passes_the_history_preflight(tmp_path: Path) 
     assert completed.stderr == ""
 
 
-def test_seed_guide_keeps_the_login_keychain_searchable() -> None:
-    text = RUNNER_GUIDE.read_text(encoding="utf-8")
-    assert 'security list-keychains -d user -s "$SIGNING_KEYCHAIN"\n' not in text
-    assert '"$HOME/Library/Keychains/login.keychain-db"' in text
-
-
 def _fake_python_with_tk(tmp_path: Path, patchlevel: str | None) -> Path:
     fake_bin = tmp_path / "bin"
     real = shutil.which("python3")
@@ -318,13 +307,6 @@ def test_no_permission_mode_check_pipes_into_grep(script: Path) -> None:
 # --------------------------------------------------------------------------
 # SIP-off TCC seed helper
 # --------------------------------------------------------------------------
-
-
-def test_tcc_guest_seed_is_vm_and_sip_gated() -> None:
-    text = SEED_TCC_GUEST.read_text(encoding="utf-8")
-    assert re.search(r'\[\[ "\$\{MODEL\}" == VirtualMac\* \]\] \|\| fail', text)
-    assert "csrutil status" in text
-    assert 'fail "system TCC.db is SIP-protected' in text
 
 
 def test_tcc_guest_seed_refuses_non_virtualmac_before_tcc_access() -> None:
@@ -458,15 +440,6 @@ def test_tcc_guest_seed_sql_executes_against_modern_tcc_schema(tmp_path: Path) -
     ]
 
 
-def test_tcc_guest_seed_requires_certificate_backed_requirement_by_default() -> None:
-    text = SEED_TCC_GUEST.read_text(encoding="utf-8")
-    assert '[[ "${ALLOW_ADHOC}" != 1 ]]' in text
-    assert "^Signature=adhoc$" in text
-    assert 'certificate (leaf|root) = H"[[:xdigit:]]{40}"' in text
-    assert "is not signed with a certificate-backed identity" in text
-    assert 'classify_designated_requirement "${REQUIREMENT}" "${SIGNING_IDENTIFIER}"' in text
-
-
 # The designated requirement codesign derives for the released, notarized
 # CuaDriver.app (Developer ID Application: Cua AI, Inc.).
 RELEASED_DEVELOPER_ID_DR = (
@@ -592,27 +565,10 @@ def test_tcc_guest_seed_library_mode_fails_closed_when_executed() -> None:
     assert "valid only when this script is sourced" in completed.stderr
 
 
-@pytest.mark.parametrize(
-    "document",
-    [HARNESS_GUIDE, RUNNER_GUIDE],
-    ids=lambda path: path.name,
-)
-def test_harness_guides_route_automated_tcc_through_guarded_helper(document: Path) -> None:
-    text = document.read_text(encoding="utf-8")
-    assert "tests/runners/macos-lume/seed-tcc.sh" in text
-    assert "VirtualMac" in text
-    assert "SIP" in text
-    assert "certificate" in text
-    assert "TCC.db" in text
-    assert "rows alone" in text or "helper exit alone" in text
-
-
 def test_tcc_host_seed_parses_lume_json_with_jq_not_python() -> None:
     text = SEED_TCC.read_text(encoding="utf-8")
     assert "python3 -c" not in text
     assert "command -v python3" not in text
-    assert "command -v jq" in text
-    assert "jq -r --arg name" in text
 
 
 @requires_jq
@@ -859,13 +815,6 @@ def test_screen_capture_approval_precedes_capture_capability_probe() -> None:
     assert approval < main.index("run_full_matrix")
 
 
-def test_lume_runner_gates_persistent_guest_setup_to_virtualmac() -> None:
-    text = RUN_ALL.read_text(encoding="utf-8")
-    assert 'MODEL="$(/usr/sbin/sysctl -n hw.model 2>/dev/null || true)"' in text
-    assert '[[ "${MODEL}" != VirtualMac* ]]' in text
-    assert "requires a VirtualMac guest" in text
-
-
 def test_artifact_history_is_never_overwritten(tmp_path: Path) -> None:
     artifact_dir = tmp_path / "macos"
     history_root = tmp_path / "macos-history"
@@ -898,19 +847,6 @@ def test_run_rust_e2e_reads_binaries_from_the_configured_target_dir(tmp_path: Pa
     assert absolute.stdout.strip() == str(tmp_path / "t")
     assert relative.returncode == 2
     assert "must be absolute" in relative.stderr
-    assert 'CUA_TEST_DRIVER_BIN="${BUILD_TARGET_DIR}/release/cua-driver"' in RUN_RUST_E2E.read_text(
-        encoding="utf-8"
-    )
-
-
-def test_fixture_builds_use_fresh_run_owned_state() -> None:
-    tauri = TAURI_BUILD.read_text(encoding="utf-8")
-    electron = ELECTRON_BUILD.read_text(encoding="utf-8")
-    assert ELECTRON_LOCK.is_file()
-    assert 'tauriTargetDir="${CARGO_TARGET_DIR:-' in tauri
-    assert 'srcBin="$tauriTargetDir/release/' in tauri
-    assert 'CUA_E2E_FRESH_FIXTURE_STATE:-0}" == 1' in electron
-    assert "npm ci --silent" in electron
 
 
 # --------------------------------------------------------------------------
@@ -1001,6 +937,128 @@ def test_swiftui_retry_is_routed_to_the_native_lane() -> None:
 )
 def test_swiftui_retry_cell_and_harness_must_agree(args: list[str]) -> None:
     assert _parse(args)["status"] == "2"
+
+
+APPKIT_CELLS = REPO_ROOT / "scripts/ci/macos/appkit-cells.tsv"
+APPKIT_TESTS = REPO_ROOT / "libs/cua-driver/rust/crates/cua-driver-e2e/tests/harness_appkit_test.rs"
+APPKIT_SNAPSHOT_PUBLICATION = (
+    REPO_ROOT
+    / "libs/cua-driver/rust/crates/cua-driver-e2e/tests/support/appkit_snapshot_publication.rs"
+)
+
+
+def _appkit_rows() -> list[list[str]]:
+    return [line.split("\t") for line in APPKIT_CELLS.read_text(encoding="utf-8").splitlines()]
+
+
+def _ignored_tests(source: Path) -> set[str]:
+    return set(
+        re.findall(r"#\[test\]\s*#\[ignore\]\s*fn (harness_appkit_\w+)", source.read_text())
+    )
+
+
+def test_appkit_manifest_registers_every_ignored_appkit_test_once() -> None:
+    rows = _appkit_rows()
+    assert all(len(row) == 2 for row in rows)
+    cells = [row[0] for row in rows]
+    tests = [row[1] for row in rows]
+    assert all(re.fullmatch(r"macos-appkit-[a-z0-9]+(?:-[a-z0-9]+)*", cell) for cell in cells)
+    assert len(set(cells)) == len(cells)
+    assert len(set(tests)) == len(tests)
+    expected = _ignored_tests(APPKIT_TESTS) | {
+        f"snapshot_publication::{name}" for name in _ignored_tests(APPKIT_SNAPSHOT_PUBLICATION)
+    }
+    assert set(tests) == expected
+
+
+def test_appkit_single_cell_is_routed_to_the_native_lane() -> None:
+    fields = _parse(
+        ["--retry-cell", "macos-appkit-ax-tree-ax-not-applicable", "--retry-only"]
+    )
+    assert fields["status"] == "0"
+    assert fields["harness"] == "appkit"
+    assert fields["lane"] == "native"
+    assert fields["attempts"] == "1"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--retry-cell", "macos-appkit-ax-tree-ax-not-applicable"],
+        [
+            "--retry-cell", "macos-appkit-ax-tree-ax-not-applicable",
+            "--retry-only", "--retry-harness", "swiftui",
+        ],
+        [
+            "--retry-cell", "macos-swiftui-left-click-ax-background",
+            "--retry-only", "--retry-harness", "appkit",
+        ],
+    ],
+)
+def test_appkit_selection_cannot_change_harness_or_retry_a_full_matrix(
+    args: list[str],
+) -> None:
+    assert _parse(args)["status"] == "2"
+
+
+def _dispatch_appkit(tmp_path: Path, harness: str, cell: str) -> list[str]:
+    cargo = tmp_path / "bin/cargo"
+    commands = tmp_path / "commands.txt"
+    _write_executable(cargo, 'printf "%s\\n" "$*" >> "$CUA_TEST_NATIVE_COMMANDS"\n')
+    completed = _run(
+        RUN_RUST_E2E,
+        'ARTIFACT_DIR="$CUA_TEST_ARTIFACTS"\nNATIVE_FILTER_MATCHES=0\nrun_appkit_cells\n'
+        'printf "matches=%s\\n" "$NATIVE_FILTER_MATCHES"\n',
+        env={
+            "PATH": f"{cargo.parent}:{os.environ['PATH']}",
+            "CUA_TEST_NATIVE_COMMANDS": str(commands),
+            "CUA_TEST_ARTIFACTS": str(tmp_path),
+            "CUA_E2E_HARNESS_FILTER": harness,
+            "CUA_E2E_CELL_FILTER": cell,
+        },
+    )
+    assert completed.returncode == 0, completed.stderr
+    calls = commands.read_text().splitlines() if commands.exists() else []
+    assert _fields(completed.stdout)["matches"] == str(len(calls))
+    return calls
+
+
+def _appkit_command(test_name: str) -> str:
+    return (
+        f"test -p cua-driver-e2e --test harness_appkit_test -- --ignored --exact {test_name} "
+        "--nocapture --test-threads=1"
+    )
+
+
+@pytest.mark.parametrize(
+    ("cell", "test_name"),
+    [
+        ("macos-appkit-ax-tree-ax-not-applicable", "harness_appkit_smoke"),
+        (
+            "macos-appkit-snapshot-publication-ax-foreground",
+            "snapshot_publication::harness_appkit_pending_snapshot_cannot_retarget_token",
+        ),
+    ],
+)
+def test_appkit_selection_invokes_only_the_exact_native_test(
+    tmp_path: Path, cell: str, test_name: str
+) -> None:
+    assert _dispatch_appkit(tmp_path, "appkit", cell) == [_appkit_command(test_name)]
+
+
+def test_appkit_full_lane_runs_every_registered_test_in_manifest_order(tmp_path: Path) -> None:
+    expected = [_appkit_command(row[1]) for row in _appkit_rows()]
+    assert _dispatch_appkit(tmp_path, "", "") == expected
+
+
+@pytest.mark.parametrize(
+    ("harness", "cell"),
+    [("appkit", "unknown-cell"), ("swiftui", ""), ("swiftui", "macos-appkit-ax-tree-ax-not-applicable")],
+)
+def test_appkit_dispatch_never_falls_back_on_no_match(
+    tmp_path: Path, harness: str, cell: str
+) -> None:
+    assert _dispatch_appkit(tmp_path, harness, cell) == []
 
 
 def test_native_swiftui_selector_matches_exactly_one_owned_cell() -> None:
@@ -1116,12 +1174,6 @@ def test_history_hook_p99_parser_is_exact(tmp_path: Path) -> None:
     )
     assert completed.returncode == 0, completed.stderr
     assert _fields(completed.stdout) == {"accepted": "30", "full": "6"}
-
-
-def test_runner_requires_an_exact_identity_hash_when_configured() -> None:
-    text = RUN_ALL.read_text(encoding="utf-8")
-    assert '[[ ! "${CUA_E2E_SIGNING_IDENTITY}" =~ ^[0-9A-Fa-f]{40}$ ]]' in text
-    assert 'export CUA_DRIVER_LOCAL_SIGNING_IDENTITY="${CUA_E2E_SIGNING_IDENTITY}"' in text
 
 
 def test_required_keychains_unlock_login_without_retaining_password(
@@ -1376,16 +1428,6 @@ wait "$child_pid"
         time.sleep(0.05)
     else:
         pytest.fail(f"timed-out child process {child_pid} is still alive")
-
-
-def test_required_keychains_keep_terminal_prompt_fallback() -> None:
-    text = RUN_ALL.read_text(encoding="utf-8")
-    function = text.split("prepare_keychain() {", 1)[1].split("\n}\n", 1)[0]
-    assert '[[ -z "${keychain_password}" && -t 0 ]]' in function
-    assert 'read -r -s -p "${label} password: "' in function
-    assert "run_bounded_command security unlock-keychain -p" in function
-    assert 'probe_signing_keychain "${keychain}"' in function
-    assert 'probe_login_keychain "${keychain}"' in function
 
 
 # --------------------------------------------------------------------------

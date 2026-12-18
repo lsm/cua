@@ -7,14 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 afterEach(() => vi.restoreAllMocks());
 
 import list from "../../../../../libs/images/sandbox-images.json";
-import {
-  type ConnectedCloud,
-  friendlyAddError,
-  looksLikeAddress,
-  NewSpaceWizard,
-  type NewSpaceWizardProps,
-  type SpaceHost,
-} from "./NewSpaceWizard";
+import { type ConnectedCloud, NewSpaceWizard, type NewSpaceWizardProps, type SpaceHost } from "./NewSpaceWizard";
 
 function renderWizard(overrides: Partial<NewSpaceWizardProps> = {}) {
   const props: NewSpaceWizardProps = {
@@ -66,10 +59,13 @@ const suggestionRefs = () =>
     .map((option) => option.querySelector(".wz-combo-ref")!.textContent);
 
 describe("the image field", () => {
-  // What pickers offer: published entries of groups without `picker: false`
+  // What pickers offer: published entries (or ones built on this computer on
+  // first use, `local_build`) of groups without `picker: false`
   // (benchmark images are for cua-bench, not Spaces).
   const offeredGroups = new Set(list.groups.filter((g) => !("picker" in g) || g.picker !== false).map((g) => g.id));
-  const offered = list.images.filter((image) => image.published && offeredGroups.has(image.group));
+  const offered = list.images.filter(
+    (image) => (image.published || "local_build" in image) && offeredGroups.has(image.group),
+  );
   const pressedOs = () =>
     ["Linux", "macOS", "Windows"].filter(
       (name) => screen.getByRole("button", { name: new RegExp(`^${name}`) }).getAttribute("aria-pressed") === "true",
@@ -92,7 +88,8 @@ describe("the image field", () => {
     expect(pressedOs()).toEqual([]);
     fireEvent.keyDown(imageField(), { key: "Escape" });
     fireEvent.click(imageField());
-    expect(suggestionRefs()).toEqual(offered.map((i) => i.ref));
+    // Every OS's images are searched; the order puts built-on-first-use images where the host's catalog does.
+    expect([...suggestionRefs()].sort()).toEqual(offered.map((i) => i.ref).sort());
   });
 
   it("groups the suggestions the way the file groups them, one line a row", () => {
@@ -265,11 +262,13 @@ describe("New Space wizard", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
-  it("shows Windows as coming soon on a Mac and cannot pick it", () => {
-    renderWizard();
+  it("offers Windows on a Mac and picks the build it runs (Windows 11)", () => {
+    renderWizard({ hostArch: "arm64" });
     const tile = screen.getByRole("button", { name: /^Windows/ });
-    expect(tile).toHaveTextContent("coming soon");
-    expect(tile).toBeDisabled();
+    expect(tile).not.toHaveTextContent("coming soon");
+    expect(tile).toBeEnabled();
+    fireEvent.click(tile);
+    expect(imageField()).toHaveValue("ghcr.io/trycua/windows:11");
   });
 
   it("the OS tiles pick that system's first image", () => {
@@ -436,25 +435,6 @@ describe("Connect by address", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("not available");
     expect(onCancel).not.toHaveBeenCalled();
   });
-
-  it("shape-checks addresses only", () => {
-    expect(looksLikeAddress("10.0.0.5:3211")).toBe(true);
-    expect(looksLikeAddress("http://host.example:3211")).toBe(true);
-    expect(looksLikeAddress("[::1]:3211")).toBe(true);
-    expect(looksLikeAddress("")).toBe(false);
-    expect(looksLikeAddress("a b:1")).toBe(false);
-  });
-});
-
-describe("friendlyAddError", () => {
-  it("names a rejected token and keeps the raw detail", () => {
-    const text = friendlyAddError("unauthenticated: missing or invalid bearer token (Unauthenticated)");
-    expect(text).toMatch(/^This Space didn’t accept the access token/);
-    expect(text).toContain("invalid bearer token");
-  });
-  it("passes other errors through", () => {
-    expect(friendlyAddError("boom")).toBe("boom");
-  });
 });
 
 describe("local runtime readiness", () => {
@@ -477,7 +457,7 @@ describe("QEMU VMs", () => {
     runOn("local");
     pick("ghcr.io/trycua/windows:2022");
     expect(continueButton()).toBeDisabled();
-    expect(screen.getByRole("alert")).toHaveTextContent("cannot run QEMU Spaces");
+    expect(screen.getByRole("alert")).toHaveTextContent("Needs QEMU");
     pick("ghcr.io/trycua/linux:24.04-disk");
     expect(continueButton()).toBeDisabled();
     pick("ghcr.io/trycua/linux:24.04");
@@ -491,7 +471,7 @@ describe("QEMU VMs", () => {
     runOn("local");
     pick("ghcr.io/trycua/windows:2022");
     expect(continueButton()).toBeDisabled();
-    expect(screen.getByRole("alert")).toHaveTextContent("cannot run QEMU Spaces");
+    expect(screen.getByRole("alert")).toHaveTextContent("Needs QEMU");
     pick("ghcr.io/trycua/macos:26");
     expect(continueButton()).toBeEnabled();
     pick("ghcr.io/trycua/linux:24.04");

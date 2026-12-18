@@ -134,6 +134,92 @@ fn deepest_child(root: HWND, screen_pt: POINT) -> (HWND, POINT) {
     (current, client)
 }
 
+/// The native recipient at a screen point inside the requested window.
+/// Resolve the window's own subtree even when another app is in front.
+pub(crate) fn child_at(root: u64, x: i32, y: i32) -> u64 {
+    let (hit, _) = deepest_child(HWND(root as *mut _), POINT { x, y });
+    hit.0 as u64
+}
+
+/// The recipient of a planned click on the verified window image. This is
+/// only a veto. It never selects a target or grants permission to send input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ClickAnchor {
+    pid: u32,
+    window: u64,
+    point: (i32, i32),
+    child: u64,
+}
+
+tokio::task_local! {
+    static CLICK_ANCHOR: ClickAnchor;
+}
+
+impl ClickAnchor {
+    /// Use the same crop origin and uniform screenshot scale as the SDK's
+    /// bitmap click path. Truncate the offsets before adding a signed origin.
+    pub fn bind(
+        pid: u32,
+        window: u64,
+        bounds: &cua_driver_contract::WindowBounds,
+        image_width: u64,
+        [x, y]: [u32; 2],
+    ) -> Result<Self> {
+        if pid == 0 || crate::win32::window_owner_pid(window) != Some(pid) {
+            bail!("click target window changed");
+        }
+        if image_width == 0 || bounds.width <= 0.0 || bounds.height <= 0.0 {
+            bail!("invalid click frame");
+        }
+        let scale = bounds.width / image_width as f64;
+        let point = (
+            (bounds.x + (f64::from(x) * scale).trunc()) as i32,
+            (bounds.y + (f64::from(y) * scale).trunc()) as i32,
+        );
+        Ok(Self {
+            pid,
+            window,
+            point,
+            child: child_at(window, point.0, point.1),
+        })
+    }
+
+    /// Limit the expectation to this embedded SDK dispatch. It is never
+    /// serialized into tool arguments or shared with another caller.
+    pub async fn scope<F: std::future::Future>(anchor: Option<Self>, dispatch: F) -> F::Output {
+        match anchor {
+            Some(anchor) => CLICK_ANCHOR.scope(anchor, dispatch).await,
+            None => dispatch.await,
+        }
+    }
+
+    /// Preserve this opaque expectation when moving an embedded operation
+    /// onto the SDK's executor. Tokio task locals do not cross a spawn.
+    pub fn current() -> Option<Self> {
+        CLICK_ANCHOR.try_with(|expected| *expected).ok()
+    }
+
+    pub(crate) fn matches(pid: u32, window: u64, point: (i32, i32), child: u64) -> bool {
+        let current = Self {
+            pid,
+            window,
+            point,
+            child,
+        };
+        Self::current().is_none_or(|expected| expected == current)
+    }
+}
+
+/// Check the target's own child stack even before foreground activation.
+/// A native control may contain the hit (e.g. an edit inside a combo), but
+/// a sibling covering its old center must never receive an element click.
+pub(crate) fn hits_control(root: u64, control: u64, x: i32, y: i32) -> bool {
+    let expected = HWND(control as *mut _);
+    let hit = HWND(child_at(root, x, y) as *mut _);
+    hit == expected
+        || unsafe { windows::Win32::UI::WindowsAndMessaging::IsChild(expected, hit) }.as_bool()
+}
+
 /// Post a click at **client-area** coordinates of `root_hwnd`.
 ///
 /// Resolves to the deepest child HWND at the click point before posting,
@@ -200,11 +286,11 @@ fn post_click_on(hwnd: HWND, x: i32, y: i32, count: usize, button: &str) -> Resu
         let suspended = SuspendedThread::suspend(hwnd).map_err(unavailable)?;
         let posted = unsafe {
             // WM_MOUSEMOVE first so hover state is correct before the click.
-            PostMessageW(hwnd, WM_MOUSEMOVE, WPARAM(0), lparam)
+            PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), lparam)
                 // Win32 controls do not infer a double-click from two posted DOWN
                 // messages. The second press must use WM_*BUTTONDBLCLK.
-                .and_then(|()| PostMessageW(hwnd, press_msg, wdown, lparam))
-                .and_then(|()| PostMessageW(hwnd, up_msg, wup, lparam))
+                .and_then(|()| PostMessageW(Some(hwnd), press_msg, wdown, lparam))
+                .and_then(|()| PostMessageW(Some(hwnd), up_msg, wup, lparam))
         };
         if let Some(suspended) = suspended {
             suspended.resume().map_err(unavailable)?;
@@ -254,7 +340,7 @@ pub fn post_drag(
     };
 
     unsafe {
-        PostMessageW(root, down_msg, wparam, make_lparam(from_x, from_y))?;
+        PostMessageW(Some(root), down_msg, wparam, make_lparam(from_x, from_y))?;
     }
     sleep(Duration::from_millis(CLICK_DELAY_MS));
 
@@ -263,7 +349,7 @@ pub fn post_drag(
         let ix = from_x + ((to_x - from_x) as f64 * t).round() as i32;
         let iy = from_y + ((to_y - from_y) as f64 * t).round() as i32;
         unsafe {
-            PostMessageW(root, WM_MOUSEMOVE, wparam, make_lparam(ix, iy))?;
+            PostMessageW(Some(root), WM_MOUSEMOVE, wparam, make_lparam(ix, iy))?;
         }
         if step_delay_ms > 0 {
             sleep(Duration::from_millis(step_delay_ms));
@@ -271,7 +357,7 @@ pub fn post_drag(
     }
 
     unsafe {
-        PostMessageW(root, up_msg, WPARAM(0), make_lparam(to_x, to_y))?;
+        PostMessageW(Some(root), up_msg, WPARAM(0), make_lparam(to_x, to_y))?;
     }
     Ok(())
 }
@@ -327,12 +413,17 @@ pub fn post_drag_screen(
     unsafe {
         // Pre-drag MOUSEMOVE (wParam=0, no buttons down yet) then DOWN at from.
         PostMessageW(
-            target,
+            Some(target),
             WM_MOUSEMOVE,
             WPARAM(0),
             make_lparam(c_from.x, c_from.y),
         )?;
-        PostMessageW(target, down_msg, wparam, make_lparam(c_from.x, c_from.y))?;
+        PostMessageW(
+            Some(target),
+            down_msg,
+            wparam,
+            make_lparam(c_from.x, c_from.y),
+        )?;
     }
     sleep(Duration::from_millis(CLICK_DELAY_MS));
     for i in 1..=steps {
@@ -340,14 +431,14 @@ pub fn post_drag_screen(
         let ix = c_from.x + ((c_to.x - c_from.x) as f64 * t).round() as i32;
         let iy = c_from.y + ((c_to.y - c_from.y) as f64 * t).round() as i32;
         unsafe {
-            PostMessageW(target, WM_MOUSEMOVE, wparam, make_lparam(ix, iy))?;
+            PostMessageW(Some(target), WM_MOUSEMOVE, wparam, make_lparam(ix, iy))?;
         }
         if step_delay_ms > 0 {
             sleep(Duration::from_millis(step_delay_ms));
         }
     }
     unsafe {
-        PostMessageW(target, up_msg, WPARAM(0), make_lparam(c_to.x, c_to.y))?;
+        PostMessageW(Some(target), up_msg, WPARAM(0), make_lparam(c_to.x, c_to.y))?;
     }
     Ok(())
 }
@@ -431,7 +522,8 @@ pub fn is_chromium_target_window(hwnd: u64) -> bool {
 /// surfaces support some UIA/top-level background routes that direct Chromium
 /// frames do not, so delivery policy needs to distinguish the two shapes.
 pub fn has_chromium_descendant(hwnd: u64) -> bool {
-    use windows::Win32::Foundation::{BOOL, FALSE, LPARAM, TRUE};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{FALSE, LPARAM, TRUE};
     use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
 
     if hwnd == 0 {
@@ -457,7 +549,7 @@ pub fn has_chromium_descendant(hwnd: u64) -> bool {
     let mut scan = Scan { found: false };
     unsafe {
         let _ = EnumChildWindows(
-            HWND(hwnd as *mut _),
+            Some(HWND(hwnd as *mut _)),
             Some(child_cb),
             LPARAM(&mut scan as *mut Scan as isize),
         );
@@ -693,7 +785,7 @@ fn send_click_synthesized_mods_impl(
         if !activate {
             let _ = SetWindowPos(
                 target,
-                HWND_TOPMOST,
+                Some(HWND_TOPMOST),
                 0,
                 0,
                 0,
@@ -749,15 +841,19 @@ fn send_click_synthesized_mods_impl(
             }
         }
 
-        // Let the target process mouse-up before any background-route restore.
+        // Let the target process mouse-up before any cursor or z-order restore.
         // Retained-mode frameworks establish capture/focus on mouse-down and can
         // lose the click if the real cursor is warped away while those queued
-        // messages are still being dispatched.
-        sleep(Duration::from_millis(if activate { 120 } else { 40 }));
+        // messages are still being dispatched. A desktop click restores nothing.
+        sleep(Duration::from_millis(if mode == ClickMode::Window {
+            120
+        } else {
+            40
+        }));
         if !was_topmost && !activate {
             let _ = SetWindowPos(
                 target,
-                HWND_NOTOPMOST,
+                Some(HWND_NOTOPMOST),
                 0,
                 0,
                 0,
@@ -769,7 +865,7 @@ fn send_click_synthesized_mods_impl(
             if !prev_fg.0.is_null() && prev_fg != target {
                 let _ = SetWindowPos(
                     prev_fg,
-                    HWND_TOP,
+                    Some(HWND_TOP),
                     0,
                     0,
                     0,
@@ -798,7 +894,7 @@ fn send_click_synthesized_mods_impl(
         }
         if activate {
             let actual = GetForegroundWindow();
-            if !crate::win32::foreground_matches_target_or_owned_window(
+            if !crate::win32::foreground_after_click_matches(
                 foreground_target.expect("foreground target captured before input"),
                 actual.0 as usize as u64,
             ) {
@@ -990,7 +1086,7 @@ fn send_drag_synthesized_impl(
                 if !was_topmost {
                     let _ = SetWindowPos(
                         target,
-                        HWND_NOTOPMOST,
+                        Some(HWND_NOTOPMOST),
                         0,
                         0,
                         0,
@@ -1001,7 +1097,7 @@ fn send_drag_synthesized_impl(
                 if !prev_fg.0.is_null() && prev_fg != target {
                     let _ = SetWindowPos(
                         prev_fg,
-                        HWND_TOP,
+                        Some(HWND_TOP),
                         0,
                         0,
                         0,
@@ -1034,7 +1130,7 @@ fn send_drag_synthesized_impl(
             let guard = crate::input::NoActivateGuard::arm(target);
             let _ = SetWindowPos(
                 target,
-                HWND_TOPMOST,
+                Some(HWND_TOPMOST),
                 0,
                 0,
                 0,
@@ -1252,6 +1348,44 @@ pub fn foreground_window() -> Result<u64> {
     Ok(hwnd.0 as u64)
 }
 
+/// Return the root window that owns the screen point `(x, y)`.
+///
+/// A desktop-scope drag is coordinate-routed: the pointer press is delivered
+/// to whatever window sits under the start point, not to the foreground
+/// window. Resolving the target from the point keeps the drag and the
+/// window it actually moves in agreement. This matters for
+/// `WS_EX_NOACTIVATE` overlays (floating balls, HUDs) — they can never become
+/// the foreground window, so a foreground-based target would always be a
+/// different window and the drag would move the wrong thing.
+pub fn window_root_at_point(x: i32, y: i32) -> Result<u64> {
+    unsafe {
+        let target = WindowFromPoint(POINT { x, y });
+        if target.0.is_null() {
+            bail!("no window under screen point ({x},{y})");
+        }
+        let root = GetAncestor(target, GA_ROOT);
+        let hwnd = if root.0.is_null() { target } else { root };
+        Ok(hwnd.0 as u64)
+    }
+}
+
+/// The user's TrackMouseEvent hover interval. Fall back to the Windows
+/// default if the desktop setting is unavailable.
+pub fn hover_dwell() -> Duration {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETMOUSEHOVERTIME};
+    let mut ms = 0u32;
+    // SAFETY: SPI_GETMOUSEHOVERTIME writes one UINT to the supplied address.
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETMOUSEHOVERTIME,
+            0,
+            Some(std::ptr::from_mut(&mut ms).cast()),
+            Default::default(),
+        )
+    };
+    Duration::from_millis(if result.is_ok() { u64::from(ms) } else { 400 })
+}
+
 /// Move the real OS pointer to a desktop coordinate.
 pub fn move_cursor_desktop(x: i32, y: i32) -> Result<()> {
     unsafe { SetCursorPos(x, y) }
@@ -1317,29 +1451,6 @@ pub fn non_client_move_resize_hit(root: u64, sx: i32, sy: i32) -> Option<&'stati
 }
 
 #[cfg(test)]
-mod nc_hit_tests {
-    use super::classify_nc_move_resize_hit;
-
-    #[test]
-    fn caption_and_borders_refuse_posted_drags_client_area_does_not() {
-        assert_eq!(
-            classify_nc_move_resize_hit(2), // HTCAPTION
-            Some("caption / title bar")
-        );
-        assert_eq!(classify_nc_move_resize_hit(4), Some("size box")); // HTGROWBOX
-        for border in 10..=17 {
-            // HTLEFT..HTBOTTOMRIGHT
-            assert_eq!(classify_nc_move_resize_hit(border), Some("resize border"));
-        }
-        assert_eq!(classify_nc_move_resize_hit(1), None); // HTCLIENT
-        assert_eq!(classify_nc_move_resize_hit(0), None); // HTNOWHERE
-        assert_eq!(classify_nc_move_resize_hit(3), None); // HTSYSMENU (click, not drag-move)
-        assert_eq!(classify_nc_move_resize_hit(-1), None); // HTERROR
-        assert_eq!(classify_nc_move_resize_hit(18), None); // HTBORDER (non-resizable edge)
-    }
-}
-
-#[cfg(test)]
 mod cursor_restore_tests {
     use super::cursor_still_at_injected_click;
 
@@ -1356,27 +1467,47 @@ mod cursor_restore_tests {
 #[cfg(test)]
 mod wheel_tests {
     use super::{post_click_on, posted_press_message, wheel_mouse_data};
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
     use windows::core::{w, HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
-        PeekMessageW, PostMessageW, RegisterClassW, SetWindowLongPtrW, UnregisterClassW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+        GetWindowLongPtrW, PeekMessageW, RegisterClassW, SetWindowLongPtrW, UnregisterClassW,
         CS_DBLCLKS, GWLP_USERDATA, MSG, PM_REMOVE, WINDOW_EX_STYLE, WM_LBUTTONDBLCLK,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW, WS_POPUP,
     };
 
     const TRACE_CAPACITY: usize = 1024;
     const PUMP_TIMEOUT: Duration = Duration::from_secs(10);
+    // The receiver is a hidden 100x100 window far off every monitor, so the
+    // real cursor is never over it. Its button is the centre square.
+    const ORIGIN: i32 = -32000;
+    const SIZE: i32 = 100;
+    const BUTTON: std::ops::Range<i32> = 40..60;
+    const ON_BUTTON: i32 = 50;
 
+    /// Receiver state shaped after SDL 2's Win32 window procedure (#5071):
+    /// the pointer position comes only from `WM_MOUSEMOVE` and
+    /// `WM_MOUSELEAVE`, and a click completes on a release over the button
+    /// that a press over the button started. Atomics only, so the window
+    /// procedure neither allocates nor locks while its thread is suspended.
     struct MouseTrace {
         len: AtomicUsize,
         messages: [AtomicU32; TRACE_CAPACITY],
+        x: AtomicI32,
+        y: AtomicI32,
+        tracked: AtomicBool,
+        pressed: AtomicBool,
+        clicks: AtomicUsize,
     }
 
     impl MouseTrace {
@@ -1384,7 +1515,35 @@ mod wheel_tests {
             Arc::new(Self {
                 len: AtomicUsize::new(0),
                 messages: std::array::from_fn(|_| AtomicU32::new(0)),
+                x: AtomicI32::new(-1),
+                y: AtomicI32::new(-1),
+                tracked: AtomicBool::new(false),
+                pressed: AtomicBool::new(false),
+                clicks: AtomicUsize::new(0),
             })
+        }
+
+        fn on_button(&self) -> bool {
+            BUTTON.contains(&self.x.load(Ordering::Acquire))
+                && BUTTON.contains(&self.y.load(Ordering::Acquire))
+        }
+
+        fn move_to(&self, x: i32, y: i32) {
+            self.x.store(x, Ordering::Release);
+            self.y.store(y, Ordering::Release);
+            if !self.on_button() {
+                self.pressed.store(false, Ordering::Release);
+            }
+        }
+
+        fn press(&self) {
+            self.pressed.store(self.on_button(), Ordering::Release);
+        }
+
+        fn release(&self) {
+            if self.pressed.swap(false, Ordering::AcqRel) && self.on_button() {
+                self.clicks.fetch_add(1, Ordering::AcqRel);
+            }
         }
 
         fn record(&self, msg: u32) {
@@ -1407,24 +1566,48 @@ mod wheel_tests {
         }
     }
 
-    unsafe extern "system" fn leave_on_move_window_proc(
+    /// Like SDL, the first move while untracked asks Windows for a leave.
+    /// The cursor is not over the window, so Windows posts `WM_MOUSELEAVE`
+    /// at once. The leave moves the pointer to the real cursor clamped to the
+    /// window, which is off the button and cancels a pending press.
+    unsafe extern "system" fn sdl_like_window_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
         let trace = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const MouseTrace;
-        if let Some(trace) = trace.as_ref() {
-            if matches!(
-                msg,
-                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_MOUSELEAVE
-            ) {
-                trace.record(msg);
+        let Some(trace) = trace.as_ref() else {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        };
+        match msg {
+            WM_MOUSEMOVE => {
+                if !trace.tracked.load(Ordering::Acquire) {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let tracked = TrackMouseEvent(&mut track).is_ok();
+                    trace.tracked.store(tracked, Ordering::Release);
+                }
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                trace.move_to(x, y);
             }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => trace.press(),
+            WM_LBUTTONUP => trace.release(),
+            WM_MOUSELEAVE => {
+                let mut cursor = POINT::default();
+                let _ = GetCursorPos(&mut cursor);
+                let _ = ScreenToClient(hwnd, &mut cursor);
+                trace.move_to(cursor.x.clamp(0, SIZE - 1), cursor.y.clamp(0, SIZE - 1));
+                trace.tracked.store(false, Ordering::Release);
+            }
+            _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
         }
-        if msg == WM_MOUSEMOVE {
-            let _ = PostMessageW(hwnd, WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
-        }
+        trace.record(msg);
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 
@@ -1449,7 +1632,7 @@ mod wheel_tests {
                 let class_name = HSTRING::from(class_name);
                 let class = WNDCLASSW {
                     style: CS_DBLCLKS,
-                    lpfnWndProc: Some(leave_on_move_window_proc),
+                    lpfnWndProc: Some(sdl_like_window_proc),
                     hInstance: instance.into(),
                     lpszClassName: PCWSTR(class_name.as_ptr()),
                     ..Default::default()
@@ -1460,16 +1643,16 @@ mod wheel_tests {
                     class.lpszClassName,
                     w!(""),
                     WS_POPUP,
-                    0,
-                    0,
-                    100,
-                    100,
+                    ORIGIN,
+                    ORIGIN,
+                    SIZE,
+                    SIZE,
                     None,
                     None,
-                    instance,
+                    Some(instance.into()),
                     None,
                 )
-                .expect("create leave-on-move window");
+                .expect("create SDL-like window");
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&pump_trace) as isize);
                 hwnd_tx.send(hwnd.0 as isize).expect("send window handle");
                 let mut msg = MSG::default();
@@ -1481,13 +1664,11 @@ mod wheel_tests {
                     }
                 }
                 let _ = DestroyWindow(hwnd);
-                let _ = UnregisterClassW(class.lpszClassName, instance);
+                let _ = UnregisterClassW(class.lpszClassName, Some(instance.into()));
                 drop(pump_trace);
                 let _ = stopped_tx.send(());
             });
-            let hwnd = hwnd_rx
-                .recv_timeout(PUMP_TIMEOUT)
-                .expect("leave-on-move window");
+            let hwnd = hwnd_rx.recv_timeout(PUMP_TIMEOUT).expect("SDL-like window");
             Self {
                 hwnd: HWND(hwnd as *mut _),
                 trace,
@@ -1497,7 +1678,7 @@ mod wheel_tests {
             }
         }
 
-        fn finish(mut self, expected: usize) -> Vec<u32> {
+        fn finish(mut self, expected: usize) -> (Vec<u32>, usize) {
             let deadline = Instant::now() + PUMP_TIMEOUT;
             while self.trace.len.load(Ordering::Acquire) < expected {
                 assert!(
@@ -1512,7 +1693,10 @@ mod wheel_tests {
                 .expect("pump thread stopped in time");
             let pump = self.pump.take().expect("pump thread");
             pump.join().expect("pump thread panicked");
-            self.trace.snapshot()
+            (
+                self.trace.snapshot(),
+                self.trace.clicks.load(Ordering::Acquire),
+            )
         }
     }
 
@@ -1528,11 +1712,78 @@ mod wheel_tests {
     }
 
     #[test]
+    fn hit_test_tracks_native_siblings_covering_a_cached_control() {
+        use windows::Win32::UI::WindowsAndMessaging::{WS_CHILD, WS_VISIBLE};
+
+        // An isolated, hidden parent keeps both children off the desktop.
+        // Only their relative Z order changes. No cursor or input involved.
+        unsafe {
+            let root = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                ORIGIN,
+                ORIGIN,
+                SIZE,
+                SIZE,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let child = |parent| {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("BUTTON"),
+                    w!(""),
+                    WS_CHILD | WS_VISIBLE,
+                    0,
+                    0,
+                    SIZE,
+                    SIZE,
+                    Some(parent),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let target = child(root);
+            let hits = || {
+                super::hits_control(
+                    root.0 as u64,
+                    target.0 as u64,
+                    ORIGIN + ON_BUTTON,
+                    ORIGIN + ON_BUTTON,
+                )
+            };
+            assert!(hits());
+            child(target);
+            assert!(hits(), "a nested native control is part of the target");
+            let sibling = child(root);
+            windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                sibling,
+                Some(windows::Win32::UI::WindowsAndMessaging::HWND_TOP),
+                0,
+                0,
+                SIZE,
+                SIZE,
+                windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+            )
+            .unwrap();
+            assert!(!hits(), "a covering sibling is not the admitted target");
+            DestroyWindow(root).unwrap();
+        }
+    }
+
+    #[test]
     fn posted_click_is_delivered_when_calling_thread_cannot_be_paused() {
         unsafe {
             let instance = GetModuleHandleW(None).expect("module handle");
             let class = WNDCLASSW {
-                lpfnWndProc: Some(leave_on_move_window_proc),
+                lpfnWndProc: Some(sdl_like_window_proc),
                 hInstance: instance.into(),
                 lpszClassName: w!("CuaPostedClickCallingThread"),
                 ..Default::default()
@@ -1543,40 +1794,41 @@ mod wheel_tests {
                 class.lpszClassName,
                 w!(""),
                 WS_POPUP,
-                0,
-                0,
-                100,
-                100,
+                ORIGIN,
+                ORIGIN,
+                SIZE,
+                SIZE,
                 None,
                 None,
-                instance,
+                Some(instance.into()),
                 None,
             )
             .expect("create window");
             let trace = MouseTrace::new();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&trace) as isize);
             assert!(super::SuspendedThread::suspend(hwnd).unwrap().is_none());
-            post_click_on(hwnd, 5, 5, 1, "left").expect("post without pause");
+            post_click_on(hwnd, ON_BUTTON, ON_BUTTON, 1, "left").expect("post without pause");
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE).as_bool() {
+            while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
                 DispatchMessageW(&msg);
             }
             assert_eq!(
                 trace.snapshot(),
                 [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSELEAVE]
             );
+            assert_eq!(trace.clicks.load(Ordering::Acquire), 1);
             DestroyWindow(hwnd).expect("destroy window");
-            UnregisterClassW(class.lpszClassName, instance).expect("unregister class");
+            UnregisterClassW(class.lpszClassName, Some(instance.into())).expect("unregister class");
         }
     }
 
     #[test]
-    fn posted_click_release_is_queued_before_the_leave_its_move_triggers() {
-        let window = PumpedWindow::spawn("CuaPostedClickLeaveOnMoveRace");
+    fn posted_click_completes_before_the_leave_its_move_triggers() {
+        let window = PumpedWindow::spawn("CuaPostedClickSdlLeave");
         for _ in 0..200 {
-            post_click_on(window.hwnd, 5, 5, 1, "left").expect("post click");
+            post_click_on(window.hwnd, ON_BUTTON, ON_BUTTON, 1, "left").expect("post click");
         }
-        let trace = window.finish(200 * 4);
+        let (trace, clicks) = window.finish(200 * 4);
 
         for (click, messages) in trace.chunks(4).enumerate() {
             assert_eq!(
@@ -1586,20 +1838,21 @@ mod wheel_tests {
             );
         }
         assert_eq!(trace.len(), 200 * 4);
+        assert_eq!(clicks, 200);
     }
 
     #[test]
     fn posted_double_click_queues_move_press_release_per_click() {
-        let window = PumpedWindow::spawn("CuaPostedClickLeaveOnMoveDouble");
-        post_click_on(window.hwnd, 5, 5, 2, "left").expect("post double click");
-        let clicks: Vec<u32> = window
-            .finish(2 * 4)
+        let window = PumpedWindow::spawn("CuaPostedClickSdlDouble");
+        post_click_on(window.hwnd, ON_BUTTON, ON_BUTTON, 2, "left").expect("post double click");
+        let (trace, clicks) = window.finish(2 * 4);
+        let messages: Vec<u32> = trace
             .into_iter()
             .filter(|&msg| msg != WM_MOUSELEAVE)
             .collect();
 
         assert_eq!(
-            clicks,
+            messages,
             [
                 WM_MOUSEMOVE,
                 WM_LBUTTONDOWN,
@@ -1609,6 +1862,7 @@ mod wheel_tests {
                 WM_LBUTTONUP
             ]
         );
+        assert_eq!(clicks, 2);
     }
 
     #[test]

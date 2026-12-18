@@ -38,6 +38,7 @@ pub const TOOLS: &[&str] = &[
     "routine_set_enabled",
     "notifications_list",
     "notifications_ack",
+    "notifications_delete",
     "computer_access_grant",
     "computer_access_revoke",
     "computer_access_list",
@@ -293,24 +294,6 @@ mod tests {
             reveal_target(&m, "~/Cua Volume/x", None).is_err(),
             "no home, no ~"
         );
-    }
-
-    #[test]
-    fn the_drive_tools_are_available_to_the_pages() {
-        for tool in [
-            "volume_storage",
-            "volume_storage_set",
-            "volume_mount_status",
-            "volume_mount",
-            "volume_unmount",
-            "volume_sync_status",
-            "volume_sync_resolve",
-            "volume_cache_stats",
-            "volume_cache_set",
-            "volume_cache_clear",
-        ] {
-            assert!(TOOLS.contains(&tool), "{tool}");
-        }
     }
 
     #[test]

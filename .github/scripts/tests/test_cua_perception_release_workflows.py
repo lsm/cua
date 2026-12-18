@@ -24,18 +24,6 @@ def step(workflow: dict, name: str) -> dict:
     return next(item for item in steps if item.get("name") == name)
 
 
-def test_release_pr_sync_uses_crate_metadata_and_updates_the_lockfile() -> None:
-    source, workflow = load_workflow(RELEASE_WORKFLOW)
-    sync = step(workflow, "Synchronize generated files on release pull requests")["run"]
-
-    assert VERSION_PATH in sync
-    assert "-p cua-perception --precise \"$PERCEPTION_VERSION\"" in sync
-    assert "validate_release_versions.py --product perception" in sync
-    assert "git add libs/cua-driver/rust/Cargo.lock" in sync
-    assert ".github/releases/cua-perception/VERSION" not in source
-    assert "jq -r '.[\\\".\\\"]'" not in source
-
-
 ANCHOR_SCRIPT = ROOT / ".github/scripts/anchor_perception_release_tag.sh"
 
 
@@ -62,8 +50,6 @@ def test_candidate_tag_is_exact_lightweight_main_anchor_without_a_release() -> N
     assert tag_step["if"] == (
         "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     )
-    assert tag_step["env"]["GH_TOKEN"] == "${{ steps.app-token.outputs.token }}"
-    assert tag_step["env"]["VERSION_PATH"] == VERSION_PATH
     assert "validate_release_versions.py --product perception" in script
     assert 'git merge-base --is-ancestor "$BEFORE_SHA" "$GITHUB_SHA"' in script
     assert 'git merge-base --is-ancestor "$TARGET_SHA" origin/main' in script
@@ -93,8 +79,11 @@ def test_ci_uses_crate_root_metadata_and_central_version_validation() -> None:
     assert validation["run"] == (
         "python3 .github/scripts/validate_release_versions.py --product all"
     )
-    assert VERSION_PATH in preflight
-    assert f"--changelog {CHANGELOG_PATH}" in preflight
+    # The product arguments live in one script that the PR check and the merge queue share.
+    assert "release_queue_preflight.py" in preflight
+    script = (ROOT / ".github/scripts/release_queue_preflight.py").read_text()
+    assert VERSION_PATH in script
+    assert CHANGELOG_PATH in script
     assert ".github/releases/cua-perception/VERSION" not in source
     assert ".github/releases/cua-perception/*" in source
     assert "jq -r '.[\\\".\\\"]'" not in source

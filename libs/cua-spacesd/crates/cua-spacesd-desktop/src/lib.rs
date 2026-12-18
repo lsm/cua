@@ -42,6 +42,7 @@ pub mod codec_encoder;
 mod driver_input;
 #[cfg(target_os = "linux")]
 mod encoded_capture;
+pub mod encoder_probe;
 pub mod grpc;
 mod h264_limits;
 #[cfg(target_os = "linux")]
@@ -1317,13 +1318,6 @@ impl WindowGeometryProvider for CuaWindowGeometryProvider {
 }
 
 /// Publish the origin-desktop overlay's per-platform status exactly once.
-///
-/// The cross-platform contract in AGENTS.md requires that a platform which
-/// cannot meet the contract *publish that limitation* rather than substitute
-/// misleading behaviour. Before this, `update_cursor` ended in a bare
-/// `let _ = (..)` on every non-Windows platform: presence cursors were
-/// accepted, acknowledged, and silently dropped, so an operator had no way to
-/// tell a working overlay from an absent one.
 fn announce_desktop_overlay_support() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -2787,7 +2781,7 @@ mod own_window_tests {
                 height: 100.0,
             },
             layer: 0,
-            z_index: 0,
+            z_index: Some(0),
             is_on_screen: true,
             current_space_id: None,
             on_current_space: None,

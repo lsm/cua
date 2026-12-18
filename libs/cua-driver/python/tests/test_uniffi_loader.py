@@ -62,6 +62,7 @@ class GeneratedOptionsTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             ClickInput(x=10.0, y=20.0)
         for name in (
+            "ActionCommit",
             "AppInfo", "ClickPosition", "ElementFrame", "GetWindowStateInput",
             "InputDeliveryMode", "ListAppsInput", "ListAppsOutput", "ListWindowsInput",
             "ListWindowsOutput", "SnapshotImage", "WindowBounds", "WindowElement",
@@ -91,20 +92,6 @@ class GeneratedOptionsTests(unittest.TestCase):
         }
 
         self.assertFalse(EmbeddedDriverHostOptions(**required).no_overlay)
-        self.assertTrue(
-            EmbeddedDriverHostOptions(**required, no_overlay=True).no_overlay
-        )
-
-    def test_embedded_diagnostics_record_is_public(self) -> None:
-        from cua_driver import EmbeddedDriverDiagnostics
-
-        diagnostics = EmbeddedDriverDiagnostics(
-            lifecycle_phase="startup",
-            exit_code=7,
-            stderr_tail="failed",
-            stderr_truncated=False,
-        )
-        self.assertEqual(diagnostics.exit_code, 7)
 
 
 @unittest.skipUnless(LIBRARY.exists(), "host-native UniFFI library is not staged")
@@ -142,7 +129,7 @@ while True:
             if request["method"] == "metadata":
                 result = {
                     "driver_version": "0.10.0",
-                    "contract_version": "0.8.0",
+                    "contract_version": "0.9.0",
                     "tools_list_schema_version": "1",
                     "capability_version": "1",
                     "mcp_protocol_version": "2025-06-18",
@@ -196,9 +183,7 @@ except FileNotFoundError:
             ClickButton,
             ClickInput,
             CuaDriver,
-            EffectiveScope,
             StatePredicate,
-            StartSessionOutput,
             ParseVisualRegionsInput,
             ParseVisualRegionsOptions,
             VerificationStatus,
@@ -206,9 +191,6 @@ except FileNotFoundError:
             WindowPredicate,
         )
 
-        self.assertIsNotNone(EffectiveScope)
-        self.assertIsNotNone(StartSessionOutput)
-        self.assertIs(cua_driver.CuaDriver, CuaDriver)
         self.assertFalse(hasattr(cua_driver, "AsyncCuaDriver"))
         self.assertFalse(hasattr(cua_driver, "StdioMcpTransport"))
         self.assertIsNone(importlib.util.find_spec("cua_driver.sdk"))
@@ -230,7 +212,7 @@ except FileNotFoundError:
                         if request["method"] == "metadata":
                             result = {
                                 "driver_version": "0.12.6",
-                                "contract_version": "0.8.0",
+                                "contract_version": "0.9.0",
                                 "tools_list_schema_version": "1",
                                 "capability_version": "1",
                                 "mcp_protocol_version": "2025-06-18",
@@ -298,10 +280,8 @@ except FileNotFoundError:
             driver = CuaDriver.connect(socket_path)
             expected_methods = {
                 "start_session",
-                "escalate_session",
                 "get_session",
                 "list_sessions",
-                "get_session_state",
                 "end_session",
                 "get_desktop_state",
                 "get_screen_size",

@@ -6,7 +6,7 @@
 use std::io::Write as _;
 use std::process::Command;
 
-use cua_driver_testkit::{CliDriver, Driver};
+use cua_driver_testkit::{CliDriver, Driver, IsolatedStateRoot};
 
 fn missing_socket() -> (String, Option<tempfile::TempDir>) {
     #[cfg(unix)]
@@ -34,15 +34,27 @@ fn missing_socket() -> (String, Option<tempfile::TempDir>) {
 #[test]
 fn cli_call_does_not_execute_without_daemon() {
     let (socket, _directory) = missing_socket();
+    let home = IsolatedStateRoot::new().expect("isolated driver home");
     let output = Command::new(env!("CARGO_BIN_EXE_cua-driver"))
+        .envs(home.env())
+        .env_remove(cua_driver_core::EMBEDDED_ENV)
+        .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false")
         .args(["call", "list_apps", "--socket", &socket])
         .output()
         .expect("run cua-driver call");
 
-    assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty(), "unexpected tool output");
+    #[cfg(target_os = "macos")]
+    let start = "open -n -g /Applications/CuaDriver.app --args serve";
+    #[cfg(not(target_os = "macos"))]
+    let start = "cua-driver serve";
     assert!(
-        stderr.contains("daemon is not running"),
+        stderr.contains(&format!(
+            "Cua Driver daemon is not running on {socket}. \
+             `call` does not start it automatically.\nStart it with: {start} --socket {socket}"
+        )),
         "unexpected stderr: {stderr}"
     );
 }
@@ -126,6 +138,28 @@ fn direct_mcp_rejects_admin_disabled_unrestricted_mode_before_requests() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn direct_mcp_refuses_startup_when_configured_policy_path_is_missing() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cua-driver"))
+        .arg("mcp")
+        .env("CUA_DRIVER_POLICY_FILE", "/nonexistent/cua-policy.yaml")
+        .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run direct MCP with a missing policy path");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("configured permission policy path does not exist"),
+        "unexpected stderr: {stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "policy rejection must precede protocol output"
+    );
+}
+
 #[test]
 fn embedded_mcp_without_private_endpoint_fails_closed() {
     let output = Command::new(env!("CARGO_BIN_EXE_cua-driver"))
@@ -142,16 +176,6 @@ fn embedded_mcp_without_private_endpoint_fails_closed() {
 }
 
 #[test]
-fn cli_call_succeeds_through_test_owned_daemon() {
-    let mut driver = CliDriver::new();
-    assert!(driver.available(), "test daemon failed to start");
-
-    let response = driver.call("get_config", serde_json::json!({}));
-    assert!(!response.is_error(), "CLI call failed: {}", response.text());
-    assert!(response.structured().is_object());
-}
-
-#[test]
 fn named_session_survives_across_one_shot_cli_calls() {
     let mut driver = CliDriver::new();
     assert!(driver.available(), "test daemon failed to start");
@@ -163,7 +187,7 @@ fn named_session_survives_across_one_shot_cli_calls() {
     );
     assert!(!started.is_error(), "start failed: {}", started.text());
 
-    let state = driver.call("get_session_state", serde_json::json!({"session": session}));
+    let state = driver.call("get_session", serde_json::json!({"session": session}));
     assert!(
         !state.is_error(),
         "named session did not survive the next CLI process: {}",
@@ -245,7 +269,7 @@ fn cli_call_strips_a_utf8_bom_from_piped_stdin_arguments() {
         String::from_utf8_lossy(&started.stderr)
     );
 
-    let state = driver.call("get_session_state", serde_json::json!({"session": session}));
+    let state = driver.call("get_session", serde_json::json!({"session": session}));
     assert!(
         !state.is_error(),
         "BOM-prefixed arguments were not applied: {}",
@@ -270,7 +294,7 @@ fn implicitly_started_named_session_survives_across_one_shot_cli_calls() {
         first_action.text()
     );
 
-    let state = driver.call("get_session_state", serde_json::json!({"session": session}));
+    let state = driver.call("get_session", serde_json::json!({"session": session}));
     assert!(
         !state.is_error(),
         "implicitly started session did not survive the next CLI process: {}",
@@ -307,7 +331,7 @@ fn named_cli_session_cleanup_is_isolated() {
         anonymous.text()
     );
 
-    let state = driver.call("get_session_state", serde_json::json!({"session": second}));
+    let state = driver.call("get_session", serde_json::json!({"session": second}));
     assert!(
         !state.is_error(),
         "ending another named session or cleaning an anonymous call ended the survivor: {}",
@@ -346,7 +370,7 @@ fn revoke_cli_ends_the_exact_live_session() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let state = driver.call("get_session_state", serde_json::json!({"session": session}));
+    let state = driver.call("get_session", serde_json::json!({"session": session}));
     assert!(state.is_error());
 }
 

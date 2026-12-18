@@ -10,7 +10,6 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { writeFirstRun } from "@/bridge";
 import { wasmBuilt } from "@/bridge/__tests__/testCore";
 import { resetFirstRunCache } from "@/bridge/first-run";
 import { resetSavedOnboardingCache } from "@/bridge/onboarding";
@@ -84,7 +83,7 @@ describe.skipIf(!wasmBuilt)("with Warm start, the warming home is on no list unt
   it("shows up once the first message is sent, even while that message is only queued", { timeout: 60_000 }, async () => {
     let release!: () => void;
     const hold = new Promise<void>((r) => (release = r));
-    const { router } = await mountApp("/home", { failsCreates: false, listsGhost: false, hold, demo });
+    const { router } = await mountApp("/home/ask", { failsCreates: false, listsGhost: false, hold, demo });
     await screen.findByLabelText("What should it do?");
     await waitFor(() => expect(getDriver()?.state?.pendingId).toBeTruthy());
     expect(getDriver()?.state?.askedMs).toBeNull();
@@ -101,35 +100,13 @@ describe.skipIf(!wasmBuilt)("with Warm start, the warming home is on no list unt
   });
 
   it("a home that cannot be made yet is on no list and Home stays silent", { timeout: 60_000 }, async () => {
-    await mountApp("/home", { failsCreates: true, listsGhost: false, demo });
+    await mountApp("/home/ask", { failsCreates: true, listsGhost: false, demo });
     await screen.findByLabelText("What should it do?");
     // A dropped connection is retried by itself: Home stays silent and the home stays off every list.
     await waitFor(() => expect(getDriver()?.view()?.phase).toBe("waiting"), { timeout: 30_000 });
     expect(document.querySelector("[data-prepare-line]")).toBeNull();
     expect(document.querySelector("[data-home-spaces]")?.textContent ?? "").not.toContain("home-claude-code");
     expect(mainText()).not.toContain("home-claude-code");
-  });
-
-  it("a Space that is not the warming home is listed as before", { timeout: 60_000 }, async () => {
-    await mountApp("/spaces", { failsCreates: false, listsGhost: false, demo: { onboarded: true, keys: "several" } });
-    await waitFor(() => expect(mainText()).toContain("ubuntu-build"), { timeout: 20_000 });
-  });
-
-  it("makes nothing while the first run is not over", { timeout: 60_000 }, async () => {
-    const calls: string[] = [];
-    // Setup is still under way on screen 2 (a run saved on "next" now finishes on Home, so it is no longer "not over").
-    writeFirstRun({ newRun: { screen: "where" } });
-    await mountApp("/onboarding", {
-      failsCreates: false,
-      listsGhost: false,
-      demo: { ...demo, signedIn: false, onboarded: false },
-      intercept: (op) => (calls.push(op), undefined),
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 1_500));
-    });
-    expect(calls).not.toContain("spaces.create");
-    expect(getDriver()?.state?.wanted ?? false).toBe(false);
   });
 
   it(
@@ -142,7 +119,7 @@ describe.skipIf(!wasmBuilt)("with Warm start, the warming home is on no list unt
         const rows = out as Array<Record<string, unknown>>;
         return [...rows, { ...rows[0], id: HOME, name: "home-claude-code", hidden: true }];
       };
-      await mountApp("/home", { failsCreates: false, listsGhost: false, demo: { onboarded: true, keys: "several" }, answer: withHidden });
+      await mountApp("/home/ask", { failsCreates: false, listsGhost: false, demo: { onboarded: true, keys: "several" }, answer: withHidden });
       await screen.findByLabelText("What should it do?");
       await waitFor(() => expect(document.querySelector("[data-home-spaces]")).toBeTruthy(), { timeout: 20_000 });
       expect(getDriver()?.state?.wanted ?? false).toBe(false);

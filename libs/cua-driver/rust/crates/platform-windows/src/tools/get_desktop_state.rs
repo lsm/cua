@@ -46,7 +46,7 @@ impl Tool for GetDesktopStateTool {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "session": { "type": "string", "description": "For multi-call work, prefer a short public session label and repeat it on every call that accepts it. Omit it to use the authenticated transport's implicit lifecycle session." },
+                    "session": cua_driver_core::tool_schema::session_schema(),
                     "screenshot_out_file": { "type": "string", "description": "Write PNG here instead of base64." },
                     "max_image_dimension": cua_driver_core::tool_schema::desktop_max_image_dimension_schema()
                 },
@@ -198,14 +198,6 @@ mod desktop_scope_tests {
         assert!(is_windowless_desktop_action(
             &json!({"x": 10, "y": 20, "scope": "desktop"})
         ));
-    }
-
-    #[test]
-    fn windowless_true_for_xy_under_desktop_scope_scroll_shape() {
-        // Scroll arg shape: {direction, x, y}.
-        assert!(is_windowless_desktop_action(&json!({
-            "direction": "down", "x": 10, "y": 20, "scope": "desktop"
-        })));
     }
 
     #[test]

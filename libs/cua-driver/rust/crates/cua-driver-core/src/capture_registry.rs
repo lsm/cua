@@ -516,7 +516,34 @@ impl CaptureLookupError {
     }
 }
 
+/// Recovery hint for a capture the caller's session cannot see. Captures
+/// belong to the session that took them, an unnamed one-shot CLI call's
+/// session ends with that call, and an admitted action spends its capture.
+pub const CAPTURE_SESSION_HINT: &str =
+    "Captures belong to the session that took them, and an unnamed one-shot CLI call's \
+     session ends with that call, so pass the same \"session\" label to the capture read and \
+     to this call. If both already share a label, take a fresh capture in that session.";
+
+impl CaptureLookupError {
+    /// Session recovery hint for misses a missing or mismatched `session`
+    /// label explains; `None` when the session cannot be the cause.
+    pub const fn session_hint(&self) -> Option<&'static str> {
+        match self {
+            Self::Unknown | Self::GenerationMismatch => Some(CAPTURE_SESSION_HINT),
+            Self::Expired | Self::TargetMismatch => None,
+        }
+    }
+}
+
 impl CaptureActionError {
+    /// Session recovery hint, when the refusal is a session-explained miss.
+    pub const fn session_hint(&self) -> Option<&'static str> {
+        match self {
+            Self::Lookup(lookup) => lookup.session_hint(),
+            _ => None,
+        }
+    }
+
     /// Stable structured `code` reported by every platform adapter when
     /// capture-bound action admission refuses. Adapters must not remap it.
     pub const fn wire_code(&self) -> &'static str {
@@ -538,6 +565,13 @@ pub fn admission_error_code(error: &anyhow::Error) -> &'static str {
     error
         .downcast_ref::<CaptureActionError>()
         .map_or(CAPTURE_ACTION_REFUSED_CODE, CaptureActionError::wire_code)
+}
+
+/// Session recovery hint for an adapter's admission failure, if any.
+pub fn admission_session_hint(error: &anyhow::Error) -> Option<&'static str> {
+    error
+        .downcast_ref::<CaptureActionError>()
+        .and_then(CaptureActionError::session_hint)
 }
 
 #[derive(Clone)]
@@ -737,6 +771,23 @@ impl CaptureRegistry {
         &self,
         request: CaptureActionRequest,
     ) -> Result<CaptureActionAdmission, CaptureActionError> {
+        self.admit_action_with(request, true)
+    }
+
+    /// Admission without spending the capture: the same checks and mapping,
+    /// but the capture stays usable if the action is then refused.
+    fn preview_action(
+        &self,
+        request: CaptureActionRequest,
+    ) -> Result<CaptureActionAdmission, CaptureActionError> {
+        self.admit_action_with(request, false)
+    }
+
+    fn admit_action_with(
+        &self,
+        request: CaptureActionRequest,
+        consume: bool,
+    ) -> Result<CaptureActionAdmission, CaptureActionError> {
         let now = self.clock.now();
         let mut inner = self.lock_inner();
         let capture = self.resolve_locked(&mut inner, request.capture_id, &request.binding, now)?;
@@ -771,7 +822,9 @@ impl CaptureRegistry {
             native_action_dimensions: capture.native_action_dimensions,
             digest: capture.digest,
         };
-        self.remove_capture(&mut inner, request.capture_id);
+        if consume {
+            self.remove_capture(&mut inner, request.capture_id);
+        }
         Ok(admission)
     }
 
@@ -1017,6 +1070,17 @@ impl CaptureService {
         request: CaptureActionRequest,
     ) -> Result<CaptureActionAdmission, CaptureActionError> {
         self.registry.admit_action(request)
+    }
+
+    /// [`Self::admit_action`] that leaves the capture unspent. For an action
+    /// that may still be refused after its point is mapped (a background click
+    /// that finds no accessible control): the caller spends the capture with
+    /// `admit_action` only once the action is dispatched.
+    pub fn preview_action(
+        &self,
+        request: CaptureActionRequest,
+    ) -> Result<CaptureActionAdmission, CaptureActionError> {
+        self.registry.preview_action(request)
     }
 
     /// Predict, without consuming anything, whether a capture-bound action
@@ -1356,6 +1420,28 @@ mod tests {
             admission.native_action_dimensions,
             NativeActionDimensions::new(4, 6).unwrap()
         );
+    }
+
+    #[test]
+    fn preview_leaves_the_capture_unspent_until_it_is_admitted() {
+        let service = CaptureService::new(config(2, 10_000)).unwrap();
+        let owner = service.binding("session-a", 1).unwrap();
+        let target = CaptureTarget::PrimaryDesktop;
+        let id = service
+            .publish(publication(png(2, 2, 1), target.clone(), "session-a", 1))
+            .unwrap();
+        let request = || action_request(id, owner.clone(), target.clone(), (2, 2));
+        // A previewed action that is then refused leaves the capture usable.
+        let previewed = service.preview_action(request()).unwrap();
+        service.preview_action(request()).unwrap();
+        // Admission spends it, exactly once.
+        let admitted = service.admit_action(request()).unwrap();
+        assert_eq!(
+            (previewed.action_x, previewed.action_y),
+            (admitted.action_x, admitted.action_y)
+        );
+        assert!(service.admit_action(request()).is_err());
+        assert!(service.preview_action(request()).is_err());
     }
 
     #[test]
@@ -1990,6 +2076,33 @@ mod tests {
                 .unwrap()
                 .session_generation(),
             1
+        );
+    }
+
+    #[test]
+    fn session_explained_capture_misses_carry_the_session_hint() {
+        for (error, hinted) in [
+            (CaptureLookupError::Unknown, true),
+            (CaptureLookupError::GenerationMismatch, true),
+            (CaptureLookupError::Expired, false),
+            (CaptureLookupError::TargetMismatch, false),
+        ] {
+            let expected = hinted.then_some(CAPTURE_SESSION_HINT);
+            assert_eq!(error.session_hint(), expected);
+            assert_eq!(
+                admission_session_hint(&anyhow::Error::new(CaptureActionError::Lookup(error))),
+                expected
+            );
+        }
+        assert_eq!(
+            admission_session_hint(&anyhow::Error::new(
+                CaptureActionError::InvalidScreenshotPoint
+            )),
+            None
+        );
+        assert_eq!(
+            admission_session_hint(&anyhow::Error::new(CaptureIdParseError::InvalidFormat)),
+            None
         );
     }
 

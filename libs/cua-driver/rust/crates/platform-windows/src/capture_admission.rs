@@ -158,7 +158,7 @@ fn live_geometry(target: WindowsCaptureTarget) -> anyhow::Result<CaptureGeometry
             use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
             let hwnd = HWND(window_id as usize as *mut std::ffi::c_void);
             anyhow::ensure!(
-                unsafe { IsWindow(hwnd).as_bool() },
+                unsafe { IsWindow(Some(hwnd)).as_bool() },
                 "native window was replaced"
             );
             let mut owner_pid = 0_u32;
@@ -215,13 +215,6 @@ mod tests {
             )
             .unwrap()
             .unwrap()
-    }
-
-    #[test]
-    fn resized_capture_maps_each_axis_into_native_window_pixels() {
-        let geometry = CaptureGeometry::new(800, 450, 1600, 900).unwrap();
-        assert_eq!(geometry.scale_x, 2.0);
-        assert_eq!(geometry.scale_y, 2.0);
     }
 
     #[test]

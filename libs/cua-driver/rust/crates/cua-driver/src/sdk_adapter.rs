@@ -50,8 +50,9 @@ pub struct SdkAdapter {
     tools_list: Value,
     // Runtime-adapter-local mirror used only for the legacy socket's early
     // resurrection refusal. Core owns the authoritative runtime-private
-    // tombstone; keeping this mirror on the adapter preserves the loud
-    // transport error without reintroducing process-global public session IDs.
+    // tombstone; keeping this mirror on the adapter preserves the early
+    // `session_ended` refusal without reintroducing process-global public
+    // session IDs.
     public_sessions: Arc<Mutex<PublicSessionState>>,
     runtime_prefix: String,
     runtime_scope: String,
@@ -124,7 +125,7 @@ impl SdkAdapter {
                 sessions.scopes.entry(public.to_owned()).or_default();
                 sessions.mark_ended(public);
             });
-        // Core also revives an idle-reclaimed unnamed session on its next
+        // Core also revives an idle-reclaimed session on its owner's next
         // call, not only through start_session, so follow every revival.
         let revive_sessions = public_sessions.clone();
         let revive_prefix = runtime_prefix.clone();
@@ -146,8 +147,21 @@ impl SdkAdapter {
         }))
     }
 
+    pub fn driver(&self) -> Arc<CuaDriver> {
+        self.driver.clone()
+    }
+
     pub fn tools_list(&self) -> Value {
-        self.tools_list.clone()
+        let mut list = self.tools_list.clone();
+        if let Some(tools) = list.get_mut("tools").and_then(Value::as_array_mut) {
+            if let Some(tool) = tools
+                .iter_mut()
+                .find(|tool| tool["name"] == "get_window_state")
+            {
+                cua_driver_core::tool_schema::refresh_window_timeout(&mut tool["inputSchema"]);
+            }
+        }
+        list
     }
 
     pub fn history(&self) -> Option<Arc<cua_driver_core::history::HistoryManager>> {
@@ -164,7 +178,7 @@ impl SdkAdapter {
     }
 
     pub fn describe(&self, name: &str) -> Option<Value> {
-        self.tools_list
+        self.tools_list()
             .get("tools")?
             .as_array()?
             .iter()
@@ -180,7 +194,7 @@ impl SdkAdapter {
 
     /// Legacy daemon inventory shape consumed by released socket clients.
     pub fn daemon_tools_list(&self) -> Value {
-        daemon_tools_list_from(&self.tools_list)
+        daemon_tools_list_from(&self.tools_list())
     }
 
     pub async fn invoke_raw(&self, name: &str, arguments: Value) -> Result<Value, String> {
@@ -273,8 +287,8 @@ impl SdkAdapter {
 
     /// Whether the legacy socket must refuse a call on this ended session
     /// from `transport_session`. Core recreates the session on the call, so
-    /// it is not refused, when it is that transport's unnamed session
-    /// reclaimed by the idle sweep, or a label whose owner transport has
+    /// it is not refused, when it is a session of that transport reclaimed
+    /// by the idle sweep, or a label whose owner transport has
     /// closed since and that was not ended with `end_session`.
     pub fn is_session_ended(&self, session: &str, transport_session: Option<&str>) -> bool {
         if !self
@@ -310,7 +324,7 @@ impl SdkAdapter {
         self.mark_all_sessions_ended();
         // Revoking everything must not leave an already-approved browser
         // socket parked for a later session.
-        cua_driver_core::browser::cdp_ws::close_parked_browser_sockets().await;
+        cua_driver_core::browser::engine::close_parked_browser_sockets().await;
         count
     }
 
@@ -348,9 +362,30 @@ impl SdkAdapter {
     }
 
     pub async fn end_session(&self, session: &str) -> Result<(), String> {
-        self.invoke_raw("end_session", json!({"session": session}))
-            .await
-            .map(|_| ())
+        let value = self
+            .invoke_raw("end_session", json!({"session": session}))
+            .await?;
+        // `invoke_raw` returns `Ok` even when the tool result carries
+        // `isError: true`, because a tool-level failure is not a transport
+        // failure. `revoke_authorization` must not report a successful revoke
+        // for a session the tool refused to end, so surface the error here.
+        if value.get("isError").and_then(Value::as_bool) == Some(true) {
+            let detail = value
+                .get("content")
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items.iter().find_map(|item| {
+                        item.get("text")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty())
+                    })
+                })
+                .unwrap_or("the end_session tool reported an error");
+            return Err(format!(
+                "end_session did not end session '{session}': {detail}"
+            ));
+        }
+        Ok(())
     }
 
     pub fn end_transport_sessions(&self, transport_session: &str) -> usize {
@@ -378,25 +413,12 @@ impl SdkAdapter {
                 .chars()
                 .rev()
                 .collect::<String>();
-            let transport = match session.transport {
-                cua_driver_core::session::SessionTransport::Cli => "cli",
-                cua_driver_core::session::SessionTransport::Daemon => "daemon",
-                cua_driver_core::session::SessionTransport::McpStdio => "mcp_stdio",
-                cua_driver_core::session::SessionTransport::McpHttp => "mcp_http",
-            };
-            let client_kind = match session.client_kind {
-                cua_driver_core::session::SessionClientKind::Cli => "cli",
-                cua_driver_core::session::SessionClientKind::Direct => "direct",
-                cua_driver_core::session::SessionClientKind::Mcp => "mcp",
-                cua_driver_core::session::SessionClientKind::PythonSdk => "python_sdk",
-                cua_driver_core::session::SessionClientKind::TypescriptSdk => "typescript_sdk",
-            };
             json!({
                 "session": session.public_label.as_deref().and_then(cursor_overlay::sanitize_session_label),
                 "implicit": session.implicit,
                 "state": if session.ending { "ending" } else { "active" },
-                "client_kind": client_kind,
-                "transport": transport,
+                "client_kind": session.client_kind.as_str(),
+                "transport": session.transport.as_str(),
                 "owner_short_id": owner_short_id,
                 "cursor_visible": cua_driver_core::session::cursor_visible(&session.runtime_id),
                 "recording_active": cua_driver_core::session::recording_active(&session.runtime_id),
@@ -450,6 +472,12 @@ fn daemon_tools_list_from(tools_list: &Value) -> Value {
                     "capabilities": tool.get("capabilities").cloned().unwrap_or_else(|| json!([])),
                     "risk": tool.get("risk").cloned().unwrap_or(Value::Null),
                 });
+                if let Some(deprecated) = tool.get("deprecated") {
+                    daemon_tool
+                        .as_object_mut()
+                        .expect("daemon tool entry is an object")
+                        .insert("deprecated".into(), deprecated.clone());
+                }
                 if let Some(output_schema) = tool.get("outputSchema") {
                     daemon_tool
                         .as_object_mut()
@@ -665,23 +693,36 @@ mod tests {
             "bulk revoke must remain scoped to the owning runtime"
         );
 
-        second
-            .invoke_raw(
-                "escalate_session",
-                json!({"session": session, "reason": "no_window_target"}),
-            )
-            .await
-            .expect("escalate second session");
-        assert_eq!(
-            second
-                .public_session_observation_state(session)
-                .capture_scope,
-            CaptureScope::Auto,
-            "capture policy remains auto while its effective scope escalates"
-        );
-
         first.shutdown().await.expect("shutdown first");
         second.shutdown().await.expect("shutdown second");
+    }
+
+    #[tokio::test]
+    async fn end_session_reports_a_cleanup_failure_as_an_error() {
+        let _runtime_guard = crate::test_runtime_lock().lock().await;
+        let sdk = SdkAdapter::load(host_driver()).await.expect("SDK adapter");
+        let session = "end-reports-cleanup-failure";
+        let _hook = cua_driver_core::session::register_scoped_fallible_session_end_hook(
+            "recording",
+            move |ended| {
+                if ended.ends_with(session) {
+                    Err("cleanup failed".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        sdk.invoke_raw("start_session", json!({"session": session}))
+            .await
+            .expect("start session");
+
+        let error = sdk
+            .end_session(session)
+            .await
+            .expect_err("a failed end_session must not report a revoke");
+        assert!(error.contains(session), "unexpected error: {error}");
+
+        sdk.shutdown().await.expect("shutdown");
     }
 
     #[tokio::test]
@@ -703,5 +744,49 @@ mod tests {
             sdk.public_session_observation_state(session).ended,
             "a failed in-band end must not erase an out-of-band tombstone"
         );
+    }
+
+    #[tokio::test]
+    async fn host_and_operator_inventories_agree_except_the_owner_id() {
+        let _runtime_guard = crate::test_runtime_lock().lock().await;
+        let sdk = SdkAdapter::load(host_driver()).await.expect("SDK adapter");
+        let session = "host-operator-inventory";
+        sdk.invoke_raw("start_session", json!({"session": session}))
+            .await
+            .expect("start session");
+
+        let find = |listed: &Value| {
+            listed["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["session"] == session)
+                .cloned()
+                .unwrap_or_else(|| panic!("listing omitted {session}: {listed}"))
+        };
+        let host: Value =
+            serde_json::from_str(&sdk.driver.list_host_sessions_json().await.unwrap()).unwrap();
+        let mut host = find(&host);
+        let mut operator = find(&sdk.operator_sessions_json());
+
+        assert!(host.get("owner_short_id").is_none());
+        let owner_short_id = operator
+            .as_object_mut()
+            .unwrap()
+            .remove("owner_short_id")
+            .expect("operator view carries owner_short_id");
+        assert!(owner_short_id.as_str().is_some_and(|id| !id.is_empty()));
+        for timer in ["started_seconds_ago", "idle_seconds", "expires_in_seconds"] {
+            assert!(host[timer].is_u64() && operator[timer].is_u64(), "{timer}");
+            host.as_object_mut().unwrap().remove(timer);
+            operator.as_object_mut().unwrap().remove(timer);
+        }
+        assert_eq!(host, operator);
+        assert_eq!(host["state"], "active");
+        assert_eq!(host["client_kind"], "direct");
+        assert_eq!(host["transport"], "daemon");
+
+        sdk.end_session(session).await.expect("end session");
+        sdk.shutdown().await.expect("shutdown");
     }
 }

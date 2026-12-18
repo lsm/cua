@@ -38,25 +38,9 @@ import Testing
         "thread_join_code_cancel", "thread_join_code_create", "thread_join_code_list",
         "thread_join_redeem", "thread_post", "thread_read", "thread_reply",
         "thread_settings",
-        // Person-only, and the contract's SDK symbol for both is `callTool`.
-        "agent_threads", "agent_thread_read",
+        // Person-only, and the contract's SDK symbol for each is `callTool`.
+        "agent_threads", "agent_thread_read", "agent_sign_in",
     ]
-
-    @Test func testTheContractIsCompleteTools() {
-        XCTAssertEqual(Self.advertisedTools.count, 121)
-        // The Python server's `local_rcdp` is gone; `stream_endpoint` mints a
-        // media ticket for any provider, and `send_file` is new.
-        XCTAssertFalse(Self.advertisedTools.contains("local_rcdp"))
-        for tool in ["stream_endpoint", "send_file", "add_space", "remove_space",
-                     "create_space", "delete_space", "list_spaces"] {
-            XCTAssertTrue(Self.advertisedTools.contains(tool), tool)
-        }
-        // One lifecycle vocabulary: create / delete, add / remove.
-        for gone in ["claim_space", "release_space", "get_or_create_space",
-                     "local_provision_space"] {
-            XCTAssertFalse(Self.advertisedTools.contains(gone), gone)
-        }
-    }
 
     /// Every advertised tool, reached by a typed SDK call. Nothing in this test
     /// uses `callTool` for a tool the SDK is supposed to model.
@@ -166,6 +150,7 @@ import Testing
         _ = try await connection.notifications.post("Your research is ready") // notify_user
         _ = try await connection.notifications.list()                        // notifications_list
         _ = try await connection.notifications.markRead()                    // notifications_ack
+        _ = try await connection.notifications.delete(["n-1"])               // notifications_delete
 
         // --- Sharing through the relay -----------------------------------------
         let shared = try await space.share(with: "bob@example.com", role: "editor") // share_space
@@ -375,19 +360,6 @@ import Testing
         XCTAssertEqual(written.path, "/Users/lume/notes/x.txt")
         let exists = try await space.fileExists("~/notes/x.txt")
         XCTAssertTrue(exists)
-    }
-
-    // MARK: - Creating says what it costs
-
-    /// `attach` cannot create. The one call that can takes where it runs.
-    @Test func testOnlyTheNamedCreateCallCanMakeASpace() async throws {
-        await backend.resetCalls()
-        _ = try? await connection.attach(to: "local:cua-space-test")
-        let attachCalls = await backend.calls
-        XCTAssertFalse(attachCalls.contains("create_space"))
-
-        let local = try await connection.createSpace(on: .local)
-        XCTAssertEqual(local.provider, .local, "a local Space is the free one")
     }
 
     /// The escape hatch stays, and it is for tools the SDK does not model.

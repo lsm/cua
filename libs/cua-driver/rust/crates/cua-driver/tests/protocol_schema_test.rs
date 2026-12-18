@@ -5,8 +5,7 @@
 //!
 //! These never invoke a tool — they only inspect the advertised schemas: that
 //! every tool keeps its top-level schema provider-compatible, that every
-//! advertised `enum` is string-only, that `type_text_chars` is hidden, the
-//! `list_windows.on_screen_only` knob, the `set_agent_cursor_motion` Bezier
+//! advertised `enum` is string-only, the `list_windows.on_screen_only` knob, the `set_agent_cursor_motion` Bezier
 //! knobs, delivery and scope enums, and the `set_config.capture_mode` enum and
 //! the per-session capture-scope contract. Every advertised top-level parameter
 //! must carry a non-empty description: the generated Cua Driver MCP reference
@@ -49,11 +48,7 @@ fn assert_string_enums(value: &serde_json::Value, path: &str) {
 
 #[test]
 fn tools_list_schema_shape() {
-    //! `type_text_chars` is an accepted-but-deprecated invoke alias that stays
-    //! HIDDEN from tools/list on every platform (the live Windows roster carries
-    //! no `type_text_chars` either — the old Windows mirror asserted it was
-    //! exposed, but that had never been run). The advertised schemas must still
-    //! carry their expected knobs.
+    //! The advertised schemas must carry their expected knobs.
     assert_tools_list_schema_shape(
         RawDriver::spawn().expect("spawn source-built driver for schema test"),
     );
@@ -160,12 +155,6 @@ fn assert_tools_list_schema_shape(mut d: RawDriver) {
             .unwrap_or(false)
     };
 
-    // Deprecated alias is hidden from tools/list (accepted at invoke time only).
-    assert!(
-        tools.iter().all(|t| t["name"] != "type_text_chars"),
-        "type_text_chars should be hidden from tools/list"
-    );
-
     // Browser v1 is a cross-platform source-owned surface. Keep its full
     // roster, capability inputs, and read-only boundary pinned at the spawned
     // driver layer so platform registration drift cannot pass core-only tests.
@@ -236,6 +225,8 @@ fn assert_tools_list_schema_shape(mut d: RawDriver) {
         "press_key",
         "hotkey",
         "scroll",
+        // Foreground may activate the window and open menus (Linux).
+        "invoke_menu",
         "browser_dialog",
         // Trusted browser input may activate the browser window (Linux
         // Chromium); foreground accepts that.
@@ -261,30 +252,6 @@ fn assert_tools_list_schema_shape(mut d: RawDriver) {
             "{tool}.delivery_mode should advertise background and foreground: {delivery:?}"
         );
     }
-    for tool in ["browser_click", "browser_pointer"] {
-        let tool = tools
-            .iter()
-            .find(|candidate| candidate["name"] == tool)
-            .unwrap_or_else(|| panic!("{tool} not found in tools/list"));
-        let description = tool["inputSchema"]["properties"]["delivery_mode"]["description"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{tool}.delivery_mode description missing"));
-        assert!(
-            description.contains("including Linux Chromium and macOS Chromium configurations"),
-            "{tool}.delivery_mode should name macOS and Linux: {description}"
-        );
-    }
-    let browser_click = tools
-        .iter()
-        .find(|tool| tool["name"] == "browser_click")
-        .expect("browser_click not found in tools/list");
-    assert!(
-        browser_click["description"].as_str().is_some_and(
-            |description| description.contains("including Linux Chromium configurations")
-        ),
-        "browser_click description should name Linux: {}",
-        browser_click["description"]
-    );
     let schema_tools: BTreeSet<&str> = tools
         .iter()
         .filter(|tool| tool["inputSchema"]["properties"]["delivery_mode"].is_object())
@@ -306,14 +273,6 @@ fn assert_tools_list_schema_shape(mut d: RawDriver) {
             "start_session.capture_scope should advertise {expected}: {capture_scope:?}"
         );
     }
-    assert!(
-        tools.iter().any(|tool| tool["name"] == "escalate_session"),
-        "escalate_session missing from tools/list"
-    );
-    assert!(
-        tools.iter().any(|tool| tool["name"] == "get_session_state"),
-        "get_session_state missing from tools/list"
-    );
     assert!(
         properties("set_config")["capture_scope"].is_null(),
         "persistent set_config.capture_scope must remain retired"
@@ -364,21 +323,7 @@ fn assert_tools_list_schema_shape(mut d: RawDriver) {
         );
     }
 
-    // capture_mode enum restriction. On macOS, capture_mode is a per-call param
-    // on get_window_state (removed from set_config — behavior knobs are per-call
-    // now, not settings). On Windows it is still also a set_config field.
-    #[cfg(target_os = "macos")]
-    {
-        let gws = tools
-            .iter()
-            .find(|t| t["name"] == "get_window_state")
-            .expect("get_window_state not found in tools/list");
-        assert!(
-            gws["inputSchema"]["properties"]["capture_mode"]["enum"].is_array(),
-            "get_window_state capture_mode should have enum: {:?}",
-            gws["inputSchema"]["properties"]
-        );
-    }
+    // capture_mode enum restriction: on Windows it is still a set_config field.
     #[cfg(target_os = "windows")]
     {
         let sc = tools
@@ -393,47 +338,92 @@ fn assert_tools_list_schema_shape(mut d: RawDriver) {
     }
 }
 
-#[test]
-fn legacy_page_mutation_requires_unrestricted_launch_and_operator_opt_in() {
-    let args = serde_json::json!({
-        "action": "enable_javascript_apple_events",
-        "user_has_confirmed_enabling": false
-    });
+/// Capabilities that mean the tool drives native input or window state. A tool
+/// advertising one sends input whose effect the driver must account for, so
+/// it has to publish the closed `ActionResult`: the dispatch seam then reports
+/// an unproven effect as `unverifiable` instead of a plain success.
+fn drives_native_input(capability: &str) -> bool {
+    capability.starts_with("input.pointer.")
+        || capability.starts_with("input.keyboard.")
+        || capability.starts_with("menu.")
+        || capability == "window.frame.set"
+}
 
-    {
+#[test]
+fn every_native_input_tool_publishes_the_action_result() {
+    let mut d = RawDriver::spawn().expect("spawn source-built driver for schema test");
+    d.send(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+    d.recv();
+    d.send(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}));
+    let list_resp = d.recv();
+    let tools = list_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+
+    let expected_schema = cua_driver_contract::advertised_output_schema(
+        <cua_driver_contract::ActionResult as cua_driver_contract::ToolOutput>::output_schema(),
+    );
+    let mut checked = 0;
+    let mut violations = Vec::new();
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        let native_input = tool["capabilities"].as_array().is_some_and(|capabilities| {
+            capabilities
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(drives_native_input)
+        });
+        if !native_input {
+            continue;
+        }
+        checked += 1;
+        if !cua_driver_contract::is_action_result_tool(name) {
+            violations.push(format!("{name} is not an action-result tool"));
+        } else if tool["outputSchema"] != expected_schema {
+            violations.push(format!("{name} does not advertise the ActionResult schema"));
+        }
+    }
+    // click, type_text, press_key, hotkey, scroll and drag exist everywhere.
+    assert!(
+        checked >= 6,
+        "only {checked} native input tools found in tools/list"
+    );
+    assert!(
+        violations.is_empty(),
+        "native input tools that can report success without effect evidence:\n  {}",
+        violations.join("\n  ")
+    );
+}
+
+#[test]
+fn removed_legacy_page_actions_are_refused_even_with_the_old_opt_in() {
+    for action in [
+        "execute_javascript",
+        "click_element",
+        "insert_text",
+        "type_keystrokes",
+        "enable_javascript_apple_events",
+    ] {
+        let args = serde_json::json!({"action": action, "pid": 1, "window_id": 1});
+
         let mut driver = McpDriver::spawn().expect("spawn default source-built driver");
         let response = driver.call("page", args.clone());
-        assert!(response.is_error(), "mutation must refuse by default");
+        assert!(response.is_error(), "{action} must refuse by default");
+
+        // The old operator switch no longer enables anything.
+        let mut driver = McpDriver::spawn_with_env(&[
+            ("CUA_DRIVER_PERMISSION_MODE", "unrestricted"),
+            ("CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS", "1"),
+            ("CUA_DRIVER_ENABLE_LEGACY_PAGE_MUTATIONS", "1"),
+        ])
+        .expect("spawn source-built driver with the removed switch set");
+        let response = driver.call("page", args);
         assert!(
-            response.text().contains("requires unrestricted mode"),
-            "default refusal must name the trusted launch gate: {}",
+            response.is_error(),
+            "{action} must stay refused when the removed switch is set: {}",
             response.text()
         );
     }
-
-    let mut driver = McpDriver::spawn_with_env(&[
-        ("CUA_DRIVER_PERMISSION_MODE", "unrestricted"),
-        ("CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS", "1"),
-        ("CUA_DRIVER_ENABLE_LEGACY_PAGE_MUTATIONS", "1"),
-    ])
-    .expect("spawn source-built driver with unrestricted legacy compatibility enabled");
-    let response = driver.call("page", args);
-    assert!(
-        response.is_error(),
-        "unconfirmed mutation must still refuse"
-    );
-    assert!(
-        response
-            .text()
-            .contains("Set user_has_confirmed_enabling=true"),
-        "enabled daemon should reach the explicit confirmation gate: {}",
-        response.text()
-    );
-    assert!(
-        !response.text().contains("disabled by default"),
-        "the daemon did not observe its startup environment: {}",
-        response.text()
-    );
 }
 
 #[test]

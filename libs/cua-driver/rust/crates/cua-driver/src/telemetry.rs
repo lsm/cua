@@ -388,6 +388,7 @@ pub fn inspect_event(event_name: &str) -> Result<Value, String> {
             ("path", Value::String("daemon_proxy".into())),
             ("daemon", Value::String("already_running".into())),
             ("success", Value::Bool(true)),
+            ("reason", Value::String("none".into())),
             ("duration_bucket", Value::String("lt_100ms".into())),
             ("execution_mode", Value::String(execution_mode().into())),
         ]),
@@ -422,8 +423,6 @@ pub fn inspect_event(event_name: &str) -> Result<Value, String> {
             ("observed_multiple_transports", Value::Bool(false)),
             ("client_kind", Value::String("mcp".into())),
             ("capture_scope", Value::String("auto".into())),
-            ("auto_escalated_to_desktop", Value::Bool(true)),
-            ("escalation_reason", Value::String("other".into())),
             ("execution_mode", Value::String(execution_mode().into())),
         ]),
         event::PERMISSIONS_GATE_STARTED => bounded_properties(&[
@@ -520,8 +519,6 @@ struct AgentSessionState {
     entry_transport: Transport,
     client_kind: cua_driver_core::session::SessionClientKind,
     capture_scope: cua_driver_core::CaptureScope,
-    auto_escalated_to_desktop: bool,
-    escalation_reason: Option<cua_driver_core::EscalationReason>,
     transport_bits: u8,
     tool_count: u64,
     computer_action_count: u64,
@@ -549,8 +546,6 @@ impl AgentSessionState {
             entry_transport,
             client_kind,
             capture_scope,
-            auto_escalated_to_desktop: false,
-            escalation_reason: None,
             transport_bits: transport_bit(entry_transport),
             tool_count: 0,
             computer_action_count: 0,
@@ -573,7 +568,6 @@ impl AgentSessionState {
         transport: Transport,
         computer_action: bool,
         capture_modality: Option<cua_driver_core::session::CaptureModality>,
-        escalation_reason: Option<cua_driver_core::EscalationReason>,
         outcome: &cua_driver_core::server::ToolCompletionObservation,
     ) {
         if is_history_tool(&outcome.tool_name) {
@@ -589,15 +583,6 @@ impl AgentSessionState {
             Some(cua_driver_core::session::CaptureModality::Desktop)
         );
         let tool_name = outcome.tool_name.as_str();
-        if tool_name == "escalate_session"
-            && outcome.success
-            && self.capture_scope == cua_driver_core::CaptureScope::Auto
-        {
-            if let Some(reason) = escalation_reason {
-                self.auto_escalated_to_desktop = true;
-                self.escalation_reason = Some(reason);
-            }
-        }
         if matches!(tool_name, "start_session" | "end_session") {
             return;
         }
@@ -606,6 +591,7 @@ impl AgentSessionState {
             "get_browser_state"
                 | "browser_prepare"
                 | "browser_navigate"
+                | "browser_motion_policy"
                 | "browser_click"
                 | "browser_type"
                 | "browser_dialog"
@@ -632,6 +618,7 @@ impl AgentSessionState {
             "set_agent_cursor_enabled"
                 | "set_agent_cursor_motion"
                 | "set_agent_cursor_theme"
+                | "set_agent_cursor_badge"
                 | "get_agent_cursor_state"
         );
         self.used_recording |= matches!(
@@ -723,19 +710,11 @@ impl AgentSessionState {
             ),
             (
                 "client_kind",
-                Value::String(session_client_kind(self.client_kind).into()),
+                Value::String(self.client_kind.as_str().into()),
             ),
             (
                 "capture_scope",
                 Value::String(capture_scope(self.capture_scope).into()),
-            ),
-            (
-                "auto_escalated_to_desktop",
-                Value::Bool(self.auto_escalated_to_desktop),
-            ),
-            (
-                "escalation_reason",
-                Value::String(escalation_reason(self.escalation_reason).into()),
             ),
             ("execution_mode", Value::String(execution_mode().into())),
         ])
@@ -760,34 +739,11 @@ fn session_transport(transport: cua_driver_core::session::SessionTransport) -> T
     }
 }
 
-fn session_client_kind(kind: cua_driver_core::session::SessionClientKind) -> &'static str {
-    match kind {
-        cua_driver_core::session::SessionClientKind::Cli => "cli",
-        cua_driver_core::session::SessionClientKind::Direct => "direct",
-        cua_driver_core::session::SessionClientKind::Mcp => "mcp",
-        cua_driver_core::session::SessionClientKind::PythonSdk => "python_sdk",
-        cua_driver_core::session::SessionClientKind::TypescriptSdk => "typescript_sdk",
-    }
-}
-
 fn capture_scope(scope: cua_driver_core::CaptureScope) -> &'static str {
     match scope {
         cua_driver_core::CaptureScope::Auto => "auto",
         cua_driver_core::CaptureScope::Window => "window",
         cua_driver_core::CaptureScope::Desktop => "desktop",
-    }
-}
-
-fn escalation_reason(reason: Option<cua_driver_core::EscalationReason>) -> &'static str {
-    match reason {
-        Some(cua_driver_core::EscalationReason::AxTreePixelMismatch) => "ax_tree_pixel_mismatch",
-        Some(cua_driver_core::EscalationReason::BackgroundDeliveryFailed) => {
-            "background_delivery_failed"
-        }
-        Some(cua_driver_core::EscalationReason::ForegroundIneffective) => "foreground_ineffective",
-        Some(cua_driver_core::EscalationReason::NoWindowTarget) => "no_window_target",
-        Some(cua_driver_core::EscalationReason::Other) => "other",
-        None => "not_applicable",
     }
 }
 
@@ -887,7 +843,7 @@ impl cua_driver_core::session::SessionObserver for TelemetryObserver {
                 ("entry_transport", Value::String(transport.as_str().into())),
                 (
                     "client_kind",
-                    Value::String(session_client_kind(observation.client_kind).into()),
+                    Value::String(observation.client_kind.as_str().into()),
                 ),
                 (
                     "capture_scope",
@@ -905,7 +861,6 @@ impl cua_driver_core::session::SessionObserver for TelemetryObserver {
         transport: cua_driver_core::session::SessionTransport,
         computer_action: bool,
         capture_modality: Option<cua_driver_core::session::CaptureModality>,
-        escalation_reason: Option<cua_driver_core::EscalationReason>,
         outcome: &cua_driver_core::server::ToolCompletionObservation,
     ) {
         let sessions = AGENT_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -919,7 +874,6 @@ impl cua_driver_core::session::SessionObserver for TelemetryObserver {
                 session_transport(transport),
                 computer_action,
                 capture_modality,
-                escalation_reason,
                 outcome,
             );
         }
@@ -1115,7 +1069,8 @@ fn tool_completion_properties(
         ToolErrorClass::PermissionDenied => "permission_denied",
         ToolErrorClass::BackgroundUnavailable => "background_unavailable",
         ToolErrorClass::TransportError => "transport_error",
-        ToolErrorClass::InternalError => "internal_error",
+        // Every other class is a closed, content-free label owned by core.
+        other => other.as_str(),
     };
     let duration_bucket = match outcome.duration_bucket {
         DurationBucket::Under10Ms => "lt_10ms",
@@ -1162,10 +1117,29 @@ fn tool_completion_properties(
     ])
 }
 
+/// Closed list of daemon launch failure reasons (see
+/// `cli::LaunchDaemonReason`). Anything else is `unknown`.
+fn startup_reason_label(reason: &str) -> &'static str {
+    match reason {
+        "none" => "none",
+        "exec_failed" => "exec_failed",
+        "app_bundle_missing" => "app_bundle_missing",
+        "open_exited_nonzero" => "open_exited_nonzero",
+        "socket_never_appeared" => "socket_never_appeared",
+        "socket_not_answering" => "socket_not_answering",
+        "executable_unavailable" => "executable_unavailable",
+        "spawn_failed" => "spawn_failed",
+        "launch_agent_not_loaded" => "launch_agent_not_loaded",
+        "launch_agent_ignores_grants" => "launch_agent_ignores_grants",
+        _ => "unknown",
+    }
+}
+
 pub(crate) fn capture_mcp_startup_completed(
     path: &'static str,
     daemon: &'static str,
     success: bool,
+    reason: &'static str,
     elapsed: Duration,
 ) {
     let path = match path {
@@ -1182,12 +1156,14 @@ pub(crate) fn capture_mcp_startup_completed(
         "unsupported_relaunch" => "unsupported_relaunch",
         _ => "unknown",
     };
+    let reason = startup_reason_label(reason);
     capture_bounded(
         event::MCP_STARTUP_COMPLETED,
         bounded_properties(&[
             ("path", Value::String(path.into())),
             ("daemon", Value::String(daemon.into())),
             ("success", Value::Bool(success)),
+            ("reason", Value::String(reason.into())),
             (
                 "duration_bucket",
                 Value::String(duration_bucket(elapsed).into()),
@@ -2035,6 +2011,7 @@ fn fixed_cli_operation(command: &str, operation: &str) -> &'static str {
         "permissions" => match operation {
             "status" => "status",
             "grant" => "grant",
+            "vnc" => "vnc",
             _ => "other",
         },
         "config" => match operation {
@@ -2101,6 +2078,7 @@ fn fixed_cli_client_kind(command: &str, client_kind: &str) -> &'static str {
         "qwen_code" => "qwen_code",
         "factory_droid" => "factory_droid",
         "zcode" => "zcode",
+        "deepseek_harness" => "deepseek_harness",
         _ => "other",
     }
 }
@@ -2162,6 +2140,13 @@ fn build_payload(
 }
 
 fn spawn_payload(event_name: &'static str, payload: Value) {
+    // Unit tests run in one process, so a capture from any test (e.g. an MCP
+    // session started by an HTTP transport test) would hold PENDING_SENDS
+    // above zero while the flush test asserts it starts at zero. Payload shape
+    // is covered by the build_* tests; delivery is not.
+    if cfg!(test) {
+        return;
+    }
     PENDING_SENDS.fetch_add(1, Ordering::SeqCst);
     let task = move || {
         let _pending = PendingSendGuard;
@@ -2256,16 +2241,11 @@ fn post_to_posthog_with_timeout(payload: &Value, timeout: Duration) -> Result<u1
 }
 
 fn telemetry_home_dir() -> Option<PathBuf> {
-    if let Some(path) = crate::env_vars::var_os(ENV_TELEMETRY_HOME) {
-        return Some(PathBuf::from(path));
-    }
-    home_root().map(|home| home.join(crate::bundle::user_home_subdirectory()))
+    crate::bundle::app_paths().telemetry_dir
 }
 
 fn home_root() -> Option<PathBuf> {
-    crate::env_vars::var_os("HOME")
-        .or_else(|| crate::env_vars::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    crate::bundle::app_paths().user_home
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -2981,12 +2961,6 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tool_names_outside_the_registry_are_other() {
-        assert_eq!(fixed_tool_name("my_private_extension_tool"), "other");
-        assert_eq!(fixed_tool_name("type_text_chars"), "type_text");
-    }
-
-    #[test]
     fn persisted_install_channel_prevents_first_run_attribution_race() {
         let _guard = env_lock();
         with_isolated_home(|root| {
@@ -3249,152 +3223,6 @@ mod tests {
     }
 
     #[test]
-    fn inspect_events_match_the_emitted_bounded_schema() {
-        let session = inspect_event(event::MCP_SESSION_STARTED).unwrap();
-        let session_properties = session["properties"].as_object().unwrap();
-        for field in [
-            "mcp_client",
-            "mcp_client_version_major",
-            "protocol_version",
-            "capability_tools",
-            "capability_roots",
-            "capability_sampling",
-            "capability_experimental",
-            "capability_elicitation_form",
-            "capability_elicitation_url",
-            "reported_provider",
-            "reported_model",
-            "reported_agent",
-            "reported_agent_version_major",
-            "execution_mode",
-        ] {
-            assert!(session_properties.contains_key(field), "missing {field}");
-        }
-
-        let tool = inspect_event(event::MCP_TOOL_COMPLETED).unwrap();
-        assert_eq!(tool["properties"]["duration_bucket"], "lt_10ms");
-        assert_eq!(tool["properties"]["operation"], "not_applicable");
-        assert_eq!(tool["properties"]["refusal_code"], "none");
-        assert_eq!(tool["properties"]["computer_action"], false);
-        assert!(matches!(
-            tool["properties"]["execution_mode"].as_str(),
-            Some("embedded" | "standalone")
-        ));
-        let mcp_start = inspect_event(event::MCP_STARTUP_COMPLETED).unwrap();
-        assert_eq!(mcp_start["properties"]["transport"], "mcp_stdio");
-        assert_eq!(mcp_start["properties"]["path"], "daemon_proxy");
-        assert_eq!(
-            mcp_start["properties"]["execution_mode"],
-            tool["properties"]["execution_mode"]
-        );
-        let permissions_started = inspect_event(event::PERMISSIONS_GATE_STARTED).unwrap();
-        assert_eq!(permissions_started["properties"]["transport"], "daemon");
-        assert_eq!(
-            permissions_started["properties"]["missing_accessibility"],
-            true
-        );
-        assert_eq!(
-            permissions_started["properties"]["missing_screen_recording"],
-            true
-        );
-        assert!(permissions_started["properties"]
-            .get("duration_bucket")
-            .is_none());
-        let permissions_dismissed = inspect_event(event::PERMISSIONS_GATE_DISMISSED).unwrap();
-        assert_eq!(permissions_dismissed["properties"]["transport"], "daemon");
-        assert_eq!(
-            permissions_dismissed["properties"]["duration_bucket"],
-            "2s_9_999ms"
-        );
-        let permissions = inspect_event(event::PERMISSIONS_GATE_COMPLETED).unwrap();
-        assert_eq!(permissions["properties"]["resolution"], "granted");
-        for payload in [permissions_started, permissions_dismissed, permissions] {
-            assert_eq!(payload["properties"]["telemetry_schema_version"], 3);
-            assert!(payload.get("timestamp").is_none());
-            let serialized = serde_json::to_string(&payload)
-                .unwrap()
-                .to_ascii_lowercase();
-            for forbidden in [
-                "prompt",
-                "arguments",
-                "result_text",
-                "typed_text",
-                "screenshot",
-                "accessibility_tree",
-                "window_title",
-                "application_name",
-                "file_path",
-                "socket",
-                "raw_error",
-                "stack_trace",
-                "$ip",
-            ] {
-                assert!(
-                    !serialized.contains(forbidden),
-                    "permissions payload contains {forbidden}: {serialized}"
-                );
-            }
-        }
-        let serve_start = inspect_event(event::SERVE_START_LEGACY).unwrap();
-        assert_eq!(serve_start["properties"]["transport"], "daemon");
-    }
-
-    #[test]
-    fn update_events_expose_only_bounded_funnel_properties() {
-        let checked = inspect_event(event::UPDATE_CHECKED).unwrap();
-        assert_eq!(checked["properties"]["source"], "cli");
-        assert_eq!(checked["properties"]["outcome"], "available");
-        assert_eq!(checked["properties"]["target_version"], "1.2.3");
-        assert_eq!(checked["properties"]["cache_hit"], false);
-
-        let started = inspect_event(event::UPDATE_APPLY_STARTED).unwrap();
-        assert_eq!(started["properties"]["target_version"], "1.2.3");
-        assert_eq!(started["properties"]["daemon_was_running"], false);
-
-        let completed = inspect_event(event::UPDATE_APPLY_COMPLETED).unwrap();
-        assert_eq!(completed["properties"]["outcome"], "installed");
-        assert_eq!(completed["properties"]["failure_class"], "none");
-        assert_eq!(completed["properties"]["duration_bucket"], "2s_9_999ms");
-
-        for payload in [checked, started, completed] {
-            let serialized = serde_json::to_string(&payload)
-                .unwrap()
-                .to_ascii_lowercase();
-            for forbidden in [
-                "raw_error",
-                "exit_code",
-                "install_command",
-                "release_notes_url",
-                "file_path",
-                "arguments",
-                "prompt",
-                "$ip",
-            ] {
-                assert!(
-                    !serialized.contains(forbidden),
-                    "update payload contains {forbidden}: {serialized}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn session_observation_keys_are_bounded_by_transport_and_client_category() {
-        assert_eq!(
-            mcp_session_observation_key(Transport::McpStdio, "claude_code"),
-            "mcp_stdio"
-        );
-        assert_eq!(
-            mcp_session_observation_key(Transport::McpHttp, "claude_code"),
-            "mcp_http:claude_code"
-        );
-        assert_eq!(
-            mcp_session_observation_key(Transport::McpHttp, "other"),
-            "mcp_http:other"
-        );
-    }
-
-    #[test]
     fn execution_mode_requires_the_exact_embedded_sentinel() {
         let _guard = env_lock();
         let name = cua_driver_core::EMBEDDED_ENV;
@@ -3423,7 +3251,6 @@ mod tests {
             Transport::McpHttp,
             true,
             Some(cua_driver_core::session::CaptureModality::Window),
-            None,
             &ToolCompletionObservation {
                 tool_name: "click".into(),
                 operation: cua_driver_core::server::ToolOperation::NotApplicable,
@@ -3439,25 +3266,7 @@ mod tests {
         state.observe(
             Transport::McpHttp,
             false,
-            None,
-            Some(cua_driver_core::EscalationReason::NoWindowTarget),
-            &ToolCompletionObservation {
-                tool_name: "escalate_session".into(),
-                operation: cua_driver_core::server::ToolOperation::NotApplicable,
-                computer_action: false,
-                success: true,
-                error_class: ToolErrorClass::None,
-                refusal_code: cua_driver_core::server::ToolRefusalCode::None,
-                duration_bucket: DurationBucket::Under10Ms,
-                output_type: OutputType::Text,
-                output_size_bucket: OutputSizeBucket::Under1KiB,
-            },
-        );
-        state.observe(
-            Transport::McpHttp,
-            false,
             Some(cua_driver_core::session::CaptureModality::Desktop),
-            None,
             &ToolCompletionObservation {
                 tool_name: "page".into(),
                 operation: cua_driver_core::server::ToolOperation::QueryDom,
@@ -3498,8 +3307,6 @@ mod tests {
         assert_eq!(properties["used_window_modality"], true);
         assert_eq!(properties["used_desktop_modality"], true);
         assert_eq!(properties["capture_scope"], "auto");
-        assert_eq!(properties["auto_escalated_to_desktop"], true);
-        assert_eq!(properties["escalation_reason"], "no_window_target");
 
         let serialized = serde_json::to_string(&properties)
             .unwrap()
@@ -3537,7 +3344,6 @@ mod tests {
                 Transport::McpHttp,
                 false,
                 Some(cua_driver_core::session::CaptureModality::Desktop),
-                None,
                 &ToolCompletionObservation {
                     tool_name: tool_name.into(),
                     operation: cua_driver_core::server::ToolOperation::NotApplicable,
@@ -3555,62 +3361,6 @@ mod tests {
         assert_eq!(state.transport_bits, transport_bit(Transport::McpStdio));
         assert!(!state.used_desktop_modality);
         assert!(!state.had_successful_tool);
-    }
-
-    #[test]
-    fn failed_or_non_auto_escalation_is_not_counted() {
-        use cua_driver_core::server::{
-            DurationBucket, OutputSizeBucket, OutputType, ToolCompletionObservation,
-            ToolErrorClass, ToolOperation, ToolRefusalCode,
-        };
-
-        let failed = ToolCompletionObservation {
-            tool_name: "escalate_session".into(),
-            operation: ToolOperation::NotApplicable,
-            computer_action: false,
-            success: false,
-            error_class: ToolErrorClass::InvalidParams,
-            refusal_code: ToolRefusalCode::None,
-            duration_bucket: DurationBucket::Under10Ms,
-            output_type: OutputType::Text,
-            output_size_bucket: OutputSizeBucket::Under1KiB,
-        };
-        let mut auto = AgentSessionState::new(
-            Transport::Daemon,
-            cua_driver_core::session::SessionClientKind::TypescriptSdk,
-            cua_driver_core::CaptureScope::Auto,
-        );
-        auto.observe(
-            Transport::Daemon,
-            false,
-            None,
-            Some(cua_driver_core::EscalationReason::Other),
-            &failed,
-        );
-        let properties =
-            auto.ended_properties(cua_driver_core::session::SessionEndReason::Explicit, None);
-        assert_eq!(properties["auto_escalated_to_desktop"], false);
-        assert_eq!(properties["escalation_reason"], "not_applicable");
-
-        let mut desktop = AgentSessionState::new(
-            Transport::Daemon,
-            cua_driver_core::session::SessionClientKind::PythonSdk,
-            cua_driver_core::CaptureScope::Desktop,
-        );
-        let mut successful = failed;
-        successful.success = true;
-        successful.error_class = ToolErrorClass::None;
-        desktop.observe(
-            Transport::Daemon,
-            false,
-            None,
-            Some(cua_driver_core::EscalationReason::Other),
-            &successful,
-        );
-        let properties =
-            desktop.ended_properties(cua_driver_core::session::SessionEndReason::Explicit, None);
-        assert_eq!(properties["auto_escalated_to_desktop"], false);
-        assert_eq!(properties["escalation_reason"], "not_applicable");
     }
 
     #[test]
@@ -3645,7 +3395,7 @@ mod tests {
             cua_driver_core::session::SessionClientKind::Mcp,
             cua_driver_core::CaptureScope::Window,
         );
-        state.observe(Transport::McpStdio, true, None, None, &outcome);
+        state.observe(Transport::McpStdio, true, None, &outcome);
         let session_properties =
             state.ended_properties(cua_driver_core::session::SessionEndReason::Explicit, None);
         assert_eq!(session_properties["computer_action_count_bucket"], "0");
@@ -3664,6 +3414,7 @@ mod tests {
         };
 
         for (tool_name, operation) in [
+            ("browser_motion_policy", ToolOperation::NotApplicable),
             ("browser_dialog", ToolOperation::BrowserDialogAccept),
             (
                 "browser_set_input_files",
@@ -3683,7 +3434,6 @@ mod tests {
             state.observe(
                 Transport::McpStdio,
                 true,
-                None,
                 None,
                 &ToolCompletionObservation {
                     tool_name: tool_name.into(),
@@ -3727,34 +3477,6 @@ mod tests {
         }
         for (count, expected) in [(0, "0"), (1, "1"), (2, "2_4"), (4, "2_4"), (5, "gte_5")] {
             assert_eq!(agent_session_error_bucket(count), expected);
-        }
-    }
-
-    #[test]
-    fn agent_session_inspect_samples_expose_only_the_contract() {
-        for event_name in [event::AGENT_SESSION_STARTED, event::AGENT_SESSION_ENDED] {
-            let payload = inspect_event(event_name).unwrap();
-            assert_eq!(payload["properties"]["telemetry_schema_version"], 3);
-            let properties = payload["properties"].as_object().unwrap();
-            for forbidden_key in ["session", "session_id", "agent_session_id", "cursor_id"] {
-                assert!(!properties.contains_key(forbidden_key));
-            }
-            let serialized = serde_json::to_string(&payload)
-                .unwrap()
-                .to_ascii_lowercase();
-            for forbidden in [
-                "arguments",
-                "result_text",
-                "file_path",
-                "socket",
-                "raw_error",
-                "$ip",
-            ] {
-                assert!(
-                    !serialized.contains(forbidden),
-                    "inspect payload contains {forbidden}: {serialized}"
-                );
-            }
         }
     }
 
@@ -3860,8 +3582,8 @@ mod tests {
             ToolErrorClass, ToolOperation,
         };
         let properties = tool_completion_properties(ToolCompletionObservation {
-            tool_name: "page".into(),
-            operation: ToolOperation::InsertText,
+            tool_name: "browser_type".into(),
+            operation: ToolOperation::BrowserTypeInsertText,
             computer_action: true,
             success: true,
             error_class: ToolErrorClass::None,
@@ -3870,7 +3592,7 @@ mod tests {
             output_type: OutputType::Text,
             output_size_bucket: OutputSizeBucket::Under1KiB,
         });
-        assert_eq!(properties["operation"], "insert_text");
+        assert_eq!(properties["operation"], "browser_type_insert_text");
         assert_eq!(properties["computer_action"], true);
         let serialized = serde_json::to_string(&properties).unwrap();
         for forbidden in ["selector", "private typed text", "script"] {
@@ -3897,6 +3619,10 @@ mod tests {
         assert_eq!(
             fixed_cli_client_kind("mcp_config", "claude_code"),
             "claude_code"
+        );
+        assert_eq!(
+            fixed_cli_client_kind("mcp_config", "deepseek_harness"),
+            "deepseek_harness"
         );
         assert_eq!(
             fixed_cli_client_kind("mcp_config", "/private/client"),

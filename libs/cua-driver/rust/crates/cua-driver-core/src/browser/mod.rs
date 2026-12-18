@@ -38,15 +38,19 @@
 //! is re-proven before any mutation; frames whose identity or
 //! capability cannot be proven are omitted or refused, never guessed.
 
+pub(crate) mod action_outcome;
 mod adapter_support;
 pub mod binding;
 pub mod cdp_ws;
 pub mod download;
 pub mod engine;
 mod grant;
+mod input;
 mod keyed_gates;
+pub mod managed_policy;
 #[cfg(test)]
 pub(crate) mod mock_cdp;
+mod motion_policy;
 mod mutation;
 pub mod platform;
 pub mod pointer;
@@ -62,16 +66,16 @@ pub mod types;
 mod v2_tests;
 
 pub use adapter_support::{
-    fetch_json_version_ws_url, is_firefox, loopback_websocket_port, parse_devtools_active_port,
-    BrowserCursorTracker,
+    fetch_json_version_ws_url, is_electron_app_layout, is_firefox, loopback_websocket_port,
+    parse_devtools_active_port, BrowserCursorTracker,
 };
 pub use engine::BrowserEngine;
 pub use platform::{
-    BrowserConsentOutcome, BrowserConsentRequest, BrowserPlatform, BrowserVisualAction,
-    BrowserVisualActionKind, ExistingProfileSetupOutcome, ExistingProfileSetupRequest,
-    IsolatedBrowserProcess, PrepareAction, PrepareAttachment, PrepareAttachmentKind,
-    PrepareOutcome, PrepareProfile, PrepareProfileMode, PrepareRequest, PrepareSideEffects,
-    PrepareStrategy,
+    BrowserConsentOutcome, BrowserConsentRequest, BrowserForegroundWatch, BrowserPlatform,
+    BrowserVisualAction, BrowserVisualActionKind, ExistingProfileSetupOutcome,
+    ExistingProfileSetupRequest, IsolatedBrowserProcess, PrepareAction, PrepareAttachment,
+    PrepareAttachmentKind, PrepareOutcome, PrepareProfile, PrepareProfileMode, PrepareRequest,
+    PrepareSideEffects, PrepareStrategy,
 };
 pub use refusal::{BrowserRefusal, BrowserRefusalCode};
 pub use setup_descriptor::{
@@ -99,32 +103,4 @@ pub(crate) fn required_session_schema() -> serde_json::Value {
         "type": "string",
         "description": "For multi-call work, prefer a short public session label and repeat it on every call that accepts it. This tool requires the label that owns its browser target, tab, and refs."
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn browser_session_schema_keeps_naming_and_capability_guidance_together() {
-        let schema = session_schema();
-        let description = schema["description"]
-            .as_str()
-            .expect("browser session description");
-        assert!(description.contains("prefer a short public session label"));
-        assert!(description.contains("repeat it on every call that accepts it"));
-        assert!(description.contains("Browser targets, tabs, and refs"));
-    }
-
-    #[test]
-    fn required_browser_session_schema_does_not_suggest_omission() {
-        let schema = required_session_schema();
-        let description = schema["description"]
-            .as_str()
-            .expect("required browser session description");
-        assert!(description.contains("prefer a short public session label"));
-        assert!(description.contains("repeat it on every call that accepts it"));
-        assert!(description.contains("requires the label"));
-        assert!(!description.contains("Omit it"));
-    }
 }

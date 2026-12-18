@@ -233,6 +233,17 @@ impl<'a> Ctx<'a> {
 
     /// The `browser_prepare` call that attaches the user's own browser. It
     /// refuses with nothing changed when it cannot attach.
+    /// The `browser_prepare` call a browser refusal names in
+    /// `detail.next_call`, kept with its exact arguments.
+    fn named_prepare_call(&self) -> Option<NextCall> {
+        let call = self.refusal_detail()?.get("next_call")?;
+        let arguments = call.get("arguments")?.as_object()?.clone();
+        (call.get("tool")?.as_str()? == "browser_prepare").then_some(NextCall {
+            tool: "browser_prepare",
+            arguments,
+        })
+    }
+
     fn attach_browser(&self) -> Option<NextCall> {
         let mut arguments = self.window_args()?;
         arguments.insert("strategy".into(), json!({ "kind": "existing_profile" }));
@@ -302,9 +313,26 @@ static RULES: &[Rule] = &[
     Rule {
         codes: &["element_not_visible", "element_bounds_unavailable"],
         build: |c| {
+            if c.reason() == Some("point_owned_by_another_element") {
+                return RecoveryHint::new(
+                    "Check what is covering the control in a fresh view. Resolve the obstruction \
+                     if appropriate, then locate the original target again.",
+                )
+                .call(c.read_window());
+            }
             RecoveryHint::new(
                 "The element has no on-screen bounds right now. Scroll it into view, or read the window \
                  again and pick a visible element. Use pixel x,y only if it is missing from the tree.",
+            )
+            .call(c.read_window())
+        },
+    },
+    Rule {
+        codes: &["app_unresponsive"],
+        build: |c| {
+            RecoveryHint::new(
+                "The app did not answer in time, so nothing was sent. Wait until it responds, then \
+                 read the window again and retry.",
             )
             .call(c.read_window())
         },
@@ -372,6 +400,15 @@ static RULES: &[Rule] = &[
             "px_window_not_found",
         ],
         build: |c| {
+            if c.structured.get("stale_pid_alive") == Some(&Value::Bool(false)) {
+                return RecoveryHint::new(
+                    "The requested pid is gone. List windows without that pid and select the app's current pid and window_id.",
+                )
+                .call(Some(NextCall {
+                    tool: "list_windows",
+                    arguments: Map::new(),
+                }));
+            }
             RecoveryHint::new(
                 "No window matches that target now. List the app's windows and use a current window_id; \
                  launch or restore the app if it has none.",
@@ -422,7 +459,6 @@ static RULES: &[Rule] = &[
             "authorization_suspended",
             "authorization_revoked",
             "bounded_resource_outside_manifest",
-            "foreign_process_termination_denied",
             "unbounded_operation_requires_unrestricted",
             "pending_operator_approval",
         ],
@@ -430,6 +466,25 @@ static RULES: &[Rule] = &[
             RecoveryHint::new(
                 "This session's permission rules, or the user, refused the call. Do not retry it or work \
                  around it. Tell the user what was refused and ask them to allow it if the task needs it.",
+            )
+        },
+    },
+    Rule {
+        codes: &["foreign_process_termination_denied"],
+        build: |_| {
+            RecoveryHint::new(
+                "If you launched it, retry kill_app with the session label launch_app used (none if it \
+                 used none). Otherwise quit it cooperatively (invoke_menu Quit or its shortcut) or ask the \
+                 user; permissions cannot override this.",
+            )
+        },
+    },
+    Rule {
+        codes: &[crate::security_prompt::SECURITY_PROMPT_PROTECTED],
+        build: |_| {
+            RecoveryHint::new(
+                "That is a system security or consent prompt, and answering it is the user's call. Do \
+                 not click, type into or work around it: tell the user what it asks and wait.",
             )
         },
     },
@@ -470,6 +525,15 @@ static RULES: &[Rule] = &[
                 tool: "start_session",
                 arguments,
             }))
+        },
+    },
+    Rule {
+        codes: &["session_owned_by_other_transport"],
+        build: |_| {
+            RecoveryHint::new(
+                "That session is live on another connection, so it has not ended and start_session with \
+                 its label is refused too. Make the call from that connection, or use a new session label.",
+            )
         },
     },
     Rule {
@@ -596,6 +660,16 @@ static RULES: &[Rule] = &[
         },
     },
     Rule {
+        codes: &["user_busy"],
+        build: |_| {
+            RecoveryHint::new(
+                "Nothing was sent: the user was typing or dragging, and this action would flash a window \
+                 over theirs. Retry the same action in a few seconds; do other work meanwhile. Not a failure \
+                 of the target.",
+            )
+        },
+    },
+    Rule {
         codes: &["desktop_coordinate_scope_required"],
         build: |_| {
             RecoveryHint::new(
@@ -613,6 +687,83 @@ static RULES: &[Rule] = &[
             )
         },
     },
+    // Controls and targets that cannot take the action.
+    Rule {
+        codes: &["element_disabled"],
+        build: |c| {
+            if c.recommended() == Some("foreground") {
+                return RecoveryHint::new(format!(
+                    "The app disables this control while it is behind the user's window. Use the same \
+                     control by element_token or invoke_menu. bring_to_front first {FOREGROUND_CONDITION}."
+                ))
+                .call(c.read_window());
+            }
+            RecoveryHint::new(
+                "The app disables this control for now, so nothing was sent. Read the window: it usually \
+                 enables after you select a row or fill a required field. Do that first, or use a menu \
+                 item or shortcut for the same action.",
+            )
+            .call(c.read_window())
+        },
+    },
+    Rule {
+        codes: &["invalid_element_token"],
+        build: |c| {
+            RecoveryHint::new(
+                "Use element_token exactly as <snapshot_id>:<row> from the latest read of this window. \
+                 Read it again to get current tokens.",
+            )
+            .call(c.read_window())
+        },
+    },
+    Rule {
+        codes: &[
+            "window_target_mismatch",
+            "window_owner_pid_mismatch",
+            "window_scope_unproven",
+            "surface_identity_unproven",
+            "bring_to_front_window_not_found",
+            "bring_to_front_window_pid_mismatch",
+            "bring_to_front_window_id_out_of_range",
+            "bring_to_front_pid_out_of_range",
+        ],
+        build: |c| {
+            RecoveryHint::new(
+                "That window could not be matched to the app. List the app's windows and use a current \
+                 pid and window_id.",
+            )
+            .call(c.list_windows())
+        },
+    },
+    Rule {
+        codes: &["input_delivery_unavailable"],
+        build: |_| {
+            RecoveryHint::new(
+                "This window cannot take typed text reliably, so nothing was sent. Run the command in a \
+                 process or terminal session instead, or open a terminal app whose input can be read back.",
+            )
+        },
+    },
+    Rule {
+        codes: &["modified_pointer_unavailable"],
+        build: |c| {
+            RecoveryHint::new(
+                "This pointer route cannot hold Shift, Ctrl or Alt during a drag. Drag without the \
+                 modifier, or use the app's own menu item or keyboard shortcut for the same action.",
+            )
+            .call(c.read_window())
+        },
+    },
+    Rule {
+        codes: &["ax_timeout"],
+        build: |c| {
+            RecoveryHint::new(
+                "The app did not answer in time, so the effect is unknown. Read what changed before \
+                 repeating, then retry once or aim by pixel x,y from a fresh screenshot.",
+            )
+            .call(c.read_changes())
+        },
+    },
     // Browser tools.
     Rule {
         codes: &["browser_consent_required"],
@@ -621,12 +772,20 @@ static RULES: &[Rule] = &[
     Rule {
         codes: &["browser_requires_setup"],
         build: |c| {
-            RecoveryHint::new(
+            match c.named_prepare_call() {
+            Some(named) => RecoveryHint::new(
+                "No browser endpoint is attached to this window yet. Make the browser_prepare call in \
+                 next_call; it attaches, or refuses with nothing changed and says why. Do not switch \
+                 to desktop pointer tools.",
+            )
+            .call(Some(named)),
+            None => RecoveryHint::new(
                 "No browser endpoint is attached to this window yet. Call browser_prepare with this pid \
                  and window_id; it attaches, or refuses with nothing changed and says why. Do not switch \
                  to desktop pointer tools.",
             )
-            .call(c.attach_browser())
+            .call(c.attach_browser()),
+        }
         },
     },
     Rule {
@@ -643,8 +802,9 @@ static RULES: &[Rule] = &[
         codes: &["browser_binding_stale"],
         build: |c| {
             RecoveryHint::new(
-                "The browser window or process changed since you bound it. Bind again with \
-                 get_browser_state (pid and window_id from list_windows) and use the new target_id and tab_id.",
+                "The binding is not live in this session: the driver may have restarted, or the \
+                 window may have changed. Bind again with get_browser_state (pid and window_id \
+                 from list_windows) and use the new target_id and tab_id.",
             )
             .call(c.bind_page())
         },
@@ -773,13 +933,24 @@ fn background_unavailable(c: &Ctx) -> RecoveryHint {
         )
         .call(c.look_at_window()),
         (_, Some("drag_and_drop_session")) => RecoveryHint::new(format!(
-            "No drop landed: macOS drag-and-drop needs the real pointer. Try a route that is not a drag \
-             first (Move button, menu item, shortcut). {foreground}"
+            "No drop landed: the drag-and-drop session did not end at the drop point. Try a route that \
+             is not a drag first (Move button, menu item, shortcut). {foreground}"
         ))
         .call(c.read_window()),
         (_, Some("electron_main_process_unavailable")) => RecoveryHint::new(format!(
             "This Electron window cannot take a background drag. Use the app's own controls (button, \
              menu item or keyboard route). {foreground}"
+        ))
+        .call(c.read_window()),
+        (_, Some("popup_menu_would_raise_window")) => RecoveryHint::new(format!(
+            "Nothing changed: this popup's menu would raise its window over the user's. Use \
+             set_value (it never opens the menu); if refused too, bring_to_front then \
+             set_value, {FOREGROUND_CONDITION}; else report blocked."
+        )),
+        (_, Some("context_menu_would_raise_window")) => RecoveryHint::new(format!(
+            "Nothing changed: this context menu would raise its window above the user's. Run the \
+             same command with invoke_menu or its keyboard shortcut. bring_to_front first \
+             {FOREGROUND_CONDITION}."
         ))
         .call(c.read_window()),
         (_, Some("pointer_reading_toolkit")) => RecoveryHint::new(format!(
@@ -791,6 +962,21 @@ fn background_unavailable(c: &Ctx) -> RecoveryHint {
             "The daemon has no valid WindowServer connection. Run the app-bundle daemon (not a bare \
              `cua-driver serve`) and retry.",
         ),
+        ("scroll", Some(reason)) if reason.contains("Electron") => RecoveryHint::new(format!(
+            "Electron windows drop background scrolling. Query get_window_state for the item and act by \
+             element_token, or enlarge the window with set_window_frame. {foreground}"
+        ))
+        .call(c.read_window()),
+        ("type_text", Some(reason)) if reason.contains("Electron") => RecoveryHint::new(format!(
+            "Electron windows drop background typing into web fields. Write the field with \
+             set_value(element_token, text), or type_text with the field's x,y. {foreground}"
+        ))
+        .call(c.read_window()),
+        (_, Some(reason)) if reason.contains("Electron") => RecoveryHint::new(format!(
+            "Electron windows drop background keystrokes. Act by element_token, write fields with \
+             set_value, and run menu commands with invoke_menu. {foreground}"
+        ))
+        .call(c.read_window()),
         ("invoke_menu", _) => RecoveryHint::new(format!(
             "macOS keeps this menu item disabled while the app is behind the user's window. Use the same \
              control in the window (get_window_state, then click by element_token). bring_to_front first \
@@ -825,6 +1011,18 @@ fn background_unavailable(c: &Ctx) -> RecoveryHint {
 }
 
 fn browser_consent_required(c: &Ctx) -> RecoveryHint {
+    let reason = c
+        .refusal_detail()
+        .and_then(|detail| detail.get("reason"))
+        .and_then(Value::as_str);
+    if c.tool == "browser_prepare" && reason == Some("browser_consent_unanswered") {
+        return RecoveryHint::new(
+            "Nobody answered the browser's \"Allow remote debugging?\" prompt in time, so the driver \
+             closed it. Ask the user to click Allow, then retry browser_prepare once. Meanwhile read \
+             the page with get_window_state.",
+        )
+        .call(c.attach_browser());
+    }
     if c.tool == "browser_prepare" {
         return RecoveryHint::new(
             "Attaching to this browser needs authorization from the user or the host. Retrying will not \
@@ -833,17 +1031,7 @@ fn browser_consent_required(c: &Ctx) -> RecoveryHint {
         )
         .call(c.read_window());
     }
-    // A producer that already names the attach call keeps its exact arguments.
-    let named = c
-        .refusal_detail()
-        .and_then(|detail| detail.get("next_call"))
-        .and_then(|call| {
-            let arguments = call.get("arguments")?.as_object()?.clone();
-            (call.get("tool")?.as_str()? == "browser_prepare").then_some(NextCall {
-                tool: "browser_prepare",
-                arguments,
-            })
-        });
+    let named = c.named_prepare_call();
     RecoveryHint::new(
         "Attach to this browser window first: make the browser_prepare call in next_call. It attaches, \
          or refuses with nothing changed and says why. Do not switch to desktop pointer tools; they move \
@@ -999,6 +1187,42 @@ pub fn recovery_for(
         let rule = RULES.iter().find(|rule| rule.codes.contains(&code))?;
         return Some((rule.build)(&ctx));
     }
+    // A launch can succeed before its first window appears. Read the returned
+    // process rather than retrying launch_app and creating another instance.
+    if tool == "launch_app" {
+        let launch = structured.get("launch_state");
+        let running = launch
+            .and_then(|state| state.get("process_running"))
+            .or_else(|| structured.get("running"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        let pending = launch
+            .and_then(|state| state.get("window_ready"))
+            .and_then(Value::as_bool)
+            != Some(true);
+        if running
+            && pending
+            && structured
+                .get("windows")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
+            if let Some(pid) = structured
+                .get("pid")
+                .and_then(Value::as_i64)
+                .filter(|pid| *pid > 0)
+            {
+                let mut arguments = Map::new();
+                arguments.insert("pid".into(), json!(pid));
+                if let Some(session) = &seed.session {
+                    arguments.insert("session".into(), json!(session));
+                }
+                return Some(RecoveryHint::new(
+                    "Process running; no window ready. Call list_windows for its pid. After a few empty reads, check list_apps: the app may have no windows or use another pid. Do not relaunch or select another window automatically.",
+                ).call(Some(NextCall { tool: "list_windows", arguments })));
+            }
+        }
+    }
     match effect {
         Some(effect @ ("unverifiable" | "suspected_noop")) => effect_hint(&ctx, effect),
         _ => None,
@@ -1007,7 +1231,18 @@ pub fn recovery_for(
 
 /// The hint for an error with no structured payload, recognised from its
 /// message. Only unmistakable cases: everything else stays as it is.
-fn hint_for_plain_error(message: &str) -> Option<RecoveryHint> {
+fn hint_for_plain_error(tool: &str, message: &str) -> Option<RecoveryHint> {
+    if tool == "launch_app"
+        && matches!(
+            message,
+            crate::launch_guard::REMOTE_DEBUGGING_LAUNCH_REFUSAL
+                | crate::launch_guard::CDP_DEBUGGING_PORT_LAUNCH_REFUSAL
+        )
+    {
+        return Some(RecoveryHint::new(
+            "Use browser_prepare: strategy.kind=existing_profile needs the approved browser pid and window_id; a new browser needs profile.mode=isolated_new and allow_launch=true. Obtain the required user approval before either route.",
+        ));
+    }
     let lowered = message.to_ascii_lowercase();
     if lowered.starts_with("missing required parameter") || lowered.contains(": missing required") {
         return Some(RecoveryHint::new(
@@ -1034,7 +1269,7 @@ pub fn annotate(tool: &str, seed: &Seed, result: &mut ToolResult) {
         Some(Value::Object(structured)) => recovery_for(tool, seed, is_error, structured),
         Some(_) => None,
         None if is_error => {
-            let hint = first_text(result).and_then(hint_for_plain_error);
+            let hint = first_text(result).and_then(|message| hint_for_plain_error(tool, message));
             if hint.is_some() {
                 // A plain error gains a code so the hint has a payload to ride on.
                 result.structured_content = Some(json!({ "code": "invalid_arguments" }));
@@ -1056,6 +1291,38 @@ pub fn annotate(tool: &str, seed: &Seed, result: &mut ToolResult) {
         structured
             .entry("next_call")
             .or_insert_with(|| call.to_value());
+    }
+    let refused = is_error
+        || structured.get("effect").and_then(Value::as_str) == Some("refused")
+        || structured.get("status").and_then(Value::as_str) == Some("refused");
+    let hint = structured
+        .get("hint")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let (true, Some(hint)) = (refused || tool == "launch_app", hint) {
+        append_next_line(result, &hint);
+    }
+}
+
+/// Many clients show an agent only the text of a result, not its structured
+/// fields. Put the hint on a new last line of the refusal text so it is read.
+/// The first line stays the refusal itself; a text that already says it is
+/// left alone.
+fn append_next_line(result: &mut ToolResult, hint: &str) {
+    if result
+        .content
+        .iter()
+        .any(|content| matches!(content, Content::Text { text, .. } if text.contains(hint)))
+    {
+        return;
+    }
+    if let Some(Content::Text { text, .. }) = result
+        .content
+        .iter_mut()
+        .find(|content| matches!(content, Content::Text { .. }))
+    {
+        text.push_str("\nNext: ");
+        text.push_str(hint);
     }
 }
 

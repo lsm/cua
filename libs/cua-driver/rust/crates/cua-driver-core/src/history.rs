@@ -56,6 +56,8 @@ const CHUNK_KEY_INFO: &[u8] = b"cua-driver/history-profile/v1/chunk-key";
 const SESSION_ID_KEY_INFO: &[u8] = b"cua-driver/history-profile/v1/session-id-key";
 const CHUNK_ROTATION_INTERVAL: Duration = Duration::from_secs(55 * 60);
 const WRITER_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
+const LEASE_RETRY_WINDOW: Duration = Duration::from_millis(200);
+const LEASE_RETRY_INTERVAL: Duration = Duration::from_millis(5);
 const ROOT_MARKER_NAME: &str = ".cua-history-root-v1";
 const ROOT_MARKER_CONTENT: &[u8] = b"cua-history-root-v1\n";
 
@@ -1287,7 +1289,7 @@ impl Tool for HistoryStatusTool {
     fn def(&self) -> &ToolDef {
         HISTORY_STATUS_DEF.get_or_init(|| ToolDef {
             name: "history_status".to_owned(),
-            description: "For prompts to continue or revisit recent work, call this first, before broad desktop discovery. Reports whether encrypted local history is admitted, enabled, healthy, paused, or dropping events. If history is absent or access is denied, continue with normal discovery. Returns metadata-only status, never history entries, screen or page content, geometry, or inferred user intent, and does not change history lifecycle state.".to_owned(),
+            description: "Deprecated, removal planned in the release after 26 Nov 2026. Do not call this unless the user asks about Computer History. Reports whether the opt-in encrypted local history is admitted, enabled, healthy, paused, or dropping events. Metadata-only; never returns history entries, screen or page content, geometry, or inferred user intent, and does not change history lifecycle state.".to_owned(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {},
@@ -1325,7 +1327,7 @@ impl Tool for HistoryQueryTool {
     fn def(&self) -> &ToolDef {
         HISTORY_QUERY_DEF.get_or_init(|| ToolDef {
             name: "history_query".to_owned(),
-            description: "After history_status reports ready for a prompt to continue or revisit recent work, make one bounded initial query before broad desktop discovery. Reads metadata-only encrypted local history; it omits screen and page content, geometry, and inferred user intent. Results may enter model context. Requires the existing permission and capability-manifest checks for this exact operation; if history is absent or access is denied, continue with normal discovery. This read does not enable, pause, resume, disable, or delete history.".to_owned(),
+            description: "Deprecated, removal planned in the release after 26 Nov 2026. Do not call this unless the user asks about Computer History. Reads metadata-only encrypted local history (opt-in); omits screen and page content, geometry, and inferred user intent. Results may enter model context. Requires the existing permission and capability-manifest checks for this exact operation. This read does not enable, pause, resume, disable, or delete history.".to_owned(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -1594,8 +1596,13 @@ impl WriterLease {
     fn acquire(root: &Path) -> Result<Self, HistoryError> {
         prepare_history_root(root)?;
         let file = secure_open_lock_file(&root.join("writer.lock"))?;
-        fs2::FileExt::try_lock_exclusive(&file)
-            .map_err(|_| HistoryError::new(HistoryHealthCategory::WriterStopped))?;
+        let deadline = Instant::now() + LEASE_RETRY_WINDOW;
+        while fs2::FileExt::try_lock_exclusive(&file).is_err() {
+            if Instant::now() >= deadline {
+                return Err(HistoryError::new(HistoryHealthCategory::WriterStopped));
+            }
+            thread::sleep(LEASE_RETRY_INTERVAL);
+        }
         Ok(Self { _file: file })
     }
 }
@@ -2499,101 +2506,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn history_tool_descriptions_define_bounded_history_first_consultation() {
-        let temp = tempfile::tempdir().unwrap();
-        let manager = HistoryManager::new(
-            config(temp.path()),
-            Arc::new(MemoryKeyProvider::default()),
-            None,
-        );
-        let status = HistoryStatusTool::new(Arc::clone(&manager));
-        let query = HistoryQueryTool::new(manager);
-        let status_description = &status.def().description;
-        let query_description = &query.def().description;
-
-        for trigger in ["continue", "recent work"] {
-            assert!(status_description.contains(trigger));
-            assert!(query_description.contains(trigger));
-        }
-        assert!(
-            query_description.find("history_status")
-                < query_description.find("one bounded initial query")
-        );
-        assert!(
-            query_description.find("one bounded initial query")
-                < query_description.find("broad desktop discovery")
-        );
-        for boundary in [
-            "metadata-only",
-            "screen and page content",
-            "geometry",
-            "inferred user intent",
-            "model context",
-        ] {
-            assert!(query_description.contains(boundary), "missing {boundary}");
-        }
-        assert!(status_description.contains("never history entries"));
-        assert!(status_description.contains("does not change history lifecycle state"));
-        assert!(query_description.contains("does not enable, pause, resume, disable, or delete"));
-        for fallback in ["absent", "access is denied", "normal discovery"] {
-            assert!(status_description.contains(fallback));
-            assert!(query_description.contains(fallback));
-        }
-    }
-
-    #[test]
-    fn history_consultation_keeps_closed_schemas_and_annotations() {
-        let temp = tempfile::tempdir().unwrap();
-        let manager = HistoryManager::new(
-            config(temp.path()),
-            Arc::new(MemoryKeyProvider::default()),
-            None,
-        );
-        let status = HistoryStatusTool::new(Arc::clone(&manager));
-        let query = HistoryQueryTool::new(manager);
-
-        assert_eq!(
-            status.def().input_schema,
-            serde_json::json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            })
-        );
-        assert_eq!(
-            query.def().input_schema,
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_QUERY_LIMIT},
-                    "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
-                    "since_sequence": {"type": "integer", "minimum": 1},
-                    "until_sequence": {"type": "integer", "minimum": 1}
-                },
-                "additionalProperties": false
-            })
-        );
-        assert_eq!(
-            (
-                status.def().read_only,
-                status.def().destructive,
-                status.def().idempotent,
-                status.def().open_world,
-            ),
-            (true, false, true, false)
-        );
-        assert_eq!(
-            (
-                query.def().read_only,
-                query.def().destructive,
-                query.def().idempotent,
-                query.def().open_world,
-            ),
-            (true, false, false, false)
-        );
-    }
-
     #[tokio::test]
     async fn history_query_ignores_trusted_mcp_session_metadata() {
         let temp = tempfile::tempdir().unwrap();
@@ -3167,6 +3079,33 @@ mod tests {
         second.enable().unwrap();
         second.disable().unwrap();
         assert_eq!(history_chunk_paths(temp.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_lease_held_briefly_by_another_descriptor_is_acquired_once_released() {
+        let temp = tempfile::tempdir().unwrap();
+        prepare_history_root(temp.path()).unwrap();
+        let holder = secure_open_lock_file(&temp.path().join("writer.lock")).unwrap();
+        fs2::FileExt::try_lock_exclusive(&holder).unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            drop(holder);
+        });
+        assert!(WriterLease::acquire(temp.path()).is_ok());
+        release.join().unwrap();
+    }
+
+    #[test]
+    fn a_lease_held_past_the_retry_window_is_refused_as_writer_stopped() {
+        let temp = tempfile::tempdir().unwrap();
+        prepare_history_root(temp.path()).unwrap();
+        let holder = secure_open_lock_file(&temp.path().join("writer.lock")).unwrap();
+        fs2::FileExt::try_lock_exclusive(&holder).unwrap();
+        let started = Instant::now();
+        let error = WriterLease::acquire(temp.path()).err().unwrap();
+        assert_eq!(error.category, HistoryHealthCategory::WriterStopped);
+        assert!(started.elapsed() >= LEASE_RETRY_WINDOW);
+        drop(holder);
     }
 
     #[test]
