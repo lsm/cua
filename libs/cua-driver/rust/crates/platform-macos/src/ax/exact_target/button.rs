@@ -107,7 +107,6 @@ pub(crate) struct Probe {
     id: u32,
     title: String,
     enclosing_sheet: Option<RetainedElement>,
-    sheet_addressed: bool,
 }
 
 impl Probe {
@@ -134,7 +133,6 @@ impl Probe {
                 id: root,
                 title: live,
                 enclosing_sheet,
-                sheet_addressed: id != root,
             })
         })
     }
@@ -165,13 +163,13 @@ impl Probe {
     }
 
     pub(crate) fn confirmed_effect(self) -> Option<&'static str> {
-        let budget = if self.sheet_addressed {
+        let budget = if self.enclosing_sheet.is_some() {
             Duration::from_millis(500)
         } else {
             BUDGET
         };
         Read::with_button(&self.button, budget, |read| {
-            let first = self.effect(read, self.sheet_addressed)?;
+            let first = self.effect(read, true)?;
             std::thread::sleep(Duration::from_millis(25));
             let second = self.effect(read, false)?;
             match (first, second) {
