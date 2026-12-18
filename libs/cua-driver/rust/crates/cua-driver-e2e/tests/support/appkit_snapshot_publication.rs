@@ -494,6 +494,7 @@ fn harness_appkit_cached_click_cannot_press_behind_sheet() {
             }),
         );
         assert!(!closed.is_error(), "sheet control: {}", closed.text());
+        assert_eq!(closed.action_effect(), Some("confirmed"), "{}", closed.raw);
         fixture_state(directory.path(), |s| s["sheet_closed"] == true);
         let fresh = snapshot_elements(&mut driver, harness.pid, window);
         let clicked = driver.call(

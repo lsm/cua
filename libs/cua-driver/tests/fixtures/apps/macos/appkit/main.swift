@@ -607,7 +607,10 @@ final class HarnessWindowController: NSObject, NSTextFieldDelegate, NSTableViewD
     @objc private func idle() {}
 
     @objc private func dismissConfirmation(_ sender: NSButton) {
-        sender.superview?.removeFromSuperview()
+        // Keep the sheet attached while the parent-addressed press returns.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) {
+            sender.superview?.removeFromSuperview()
+        }
     }
 
     @objc private func finish(_ sender: NSButton) {
