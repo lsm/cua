@@ -1235,8 +1235,15 @@ mod tests {
 
     #[test]
     fn unreadable_item_parent_requires_visible_menu_and_exact_item() {
-        let roles = ["AXWindow", "AXGroup", "AXMenu", "AXMenuItem", "AXMenu"];
-        let children: &[&[usize]] = &[&[1], &[2], &[3], &[], &[]];
+        let roles = [
+            "AXWindow",
+            "AXWebArea",
+            "AXMenu",
+            "AXMenuItem",
+            "AXMenu",
+            "AXPopUpButton",
+        ];
+        let children: &[&[usize]] = &[&[1], &[5], &[3], &[], &[], &[2]];
         let check = |menu: Option<usize>, hidden| {
             super::listed_popup(
                 0,
@@ -1248,6 +1255,7 @@ mod tests {
                 |&i| i != hidden,
             )
         };
+        assert_eq!(check(Some(2), 4), Some(0));
         assert_eq!(check(None, 4), Some(0));
         assert_eq!(check(Some(4), 4), None);
         assert_eq!(check(None, 2), None);
