@@ -2329,6 +2329,81 @@ fn harness_appkit_scroll_background() {
     });
 }
 
+#[test]
+#[ignore]
+fn harness_appkit_button_effects() {
+    run_case_with(
+        native_background_case(
+            "appkit",
+            "button_effects",
+            Targeting::Ax,
+            DriverRoute::MacosAxAction,
+        ),
+        || {
+            Harness::spawn(
+                None,
+                None,
+                false,
+                None,
+                &[("CUA_APPKIT_BUTTON_EFFECTS", "1")],
+            )
+            .presented()
+        },
+        |pid, wid, driver| {
+            let (_, passed) = run_with_background_oracles(
+                driver,
+                TargetWindow {
+                    pid,
+                    native_id: wid,
+                },
+                |driver| {
+                    let mut snapshot = snapshot_elements(driver, pid, wid);
+                    let mut effects = Vec::new();
+                    for (id, marker) in [
+                        ("effect-Count", "counter=1"),
+                        ("effect-Delete", "effect-Yes"),
+                        ("effect-Idle", "effect-Yes"),
+                        ("effect-Yes", "effect-Delete"),
+                        ("effect-Finish", "Finished"),
+                    ] {
+                        let response = driver.call(
+                            "click",
+                            serde_json::json!({
+                                "pid": pid, "window_id": wid, "delivery_mode": "background",
+                                "element_token": element_token_by_id(&snapshot, id)
+                            }),
+                        );
+                        assert!(!response.is_error(), "{id}: {}", response.text());
+                        effects.push(response.action_effect().unwrap().to_owned());
+                        snapshot = snapshot_elements(driver, pid, wid);
+                        assert!(
+                            snapshot.tree_text().contains(marker),
+                            "{id}: {}",
+                            snapshot.tree_text()
+                        );
+                        assert_eq!(
+                            snapshot.tree_text().contains("AXSheet"),
+                            matches!(id, "effect-Delete" | "effect-Idle")
+                        );
+                    }
+                    assert_eq!(
+                        effects,
+                        [
+                            "unverifiable",
+                            "confirmed",
+                            "unverifiable",
+                            "confirmed",
+                            "confirmed"
+                        ]
+                    );
+                },
+            )
+            .expect("background desktop contract");
+            Observation::delivered_with_fixture_state(passed)
+        },
+    );
+}
+
 /// counter: click the increment button via element_index, verify the
 /// counter label flips from 0 to 1.
 #[test]

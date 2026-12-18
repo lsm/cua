@@ -20,6 +20,7 @@ macos-appkit-type-text-ax-background	harness_appkit_type_text_background
 macos-appkit-click-text-focus-ax-background	harness_appkit_click_on_a_text_role_focuses_it
 macos-appkit-scroll-ax-foreground	harness_appkit_scroll_foreground
 macos-appkit-scroll-ax-background	harness_appkit_scroll_background
+macos-appkit-button-effects-ax-background	harness_appkit_button_effects
 macos-appkit-left-click-ax-background	harness_appkit_counter
 macos-appkit-left-click-px-background	harness_appkit_counter_px_background
 macos-appkit-toggle-press-error-ax-background	harness_appkit_erroring_toggle_press_counts_only_when_its_value_moved
