@@ -2274,10 +2274,13 @@ mod tests {
 
         let observations = build_observations(&nodes);
         assert_eq!(
-            observations[0].automation_id, None,
+            observations[0].row.automation_id, None,
             "an empty identifier is absent"
         );
-        assert_eq!(observations[1].automation_id.as_deref(), Some("lblAgent"));
+        assert_eq!(
+            observations[1].row.automation_id.as_deref(),
+            Some("lblAgent")
+        );
         assert_eq!(
             serde_json::to_value(&observations[1]).unwrap()["automation_id"],
             "lblAgent"
