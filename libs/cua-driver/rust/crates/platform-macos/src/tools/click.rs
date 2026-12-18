@@ -2680,6 +2680,12 @@ fn perform_ax_click(
         let deadline = std::time::Instant::now() + MENU_OPEN_TIMEOUT;
         unsafe { !menu_beside(element, deadline) }
     };
+    let button = (role == "AXButton"
+        && ax_action == "AXPress"
+        && advertised.iter().any(|a| a == "AXPress")
+        && modifiers.is_empty())
+    .then(|| unsafe { crate::ax::exact_target::button::Probe::before(element, window_id, &title) })
+    .flatten();
     // Making the window key, or the menu wait, can let the app open a sheet.
     unsafe { ensure_sheet_clear(element) }?;
     let window_open_before_press =
@@ -2768,6 +2774,11 @@ fn perform_ax_click(
     }
 
     let mut summary = format!("✅ Performed {ax_action} on [{idx}] {role} \"{title}\".");
+
+    let button_effect = button.and_then(|probe| probe.confirmed_effect());
+    if let Some(effect) = button_effect {
+        summary.push_str(effect);
+    }
 
     // The app publishes the menu after the press returns; wait so a snapshot
     // taken right after this call finds its items.
@@ -2864,7 +2875,7 @@ fn perform_ax_click(
         summary,
         needs_webkit_delay,
         unadvertised,
-        selection_verified: menu_opened == Some(true),
+        selection_verified: menu_opened == Some(true) || button_effect.is_some(),
         selection_via_pixel: false,
         page,
         pressed_at,
