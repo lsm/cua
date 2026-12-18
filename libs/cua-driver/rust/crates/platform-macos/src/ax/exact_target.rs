@@ -467,45 +467,104 @@ fn resolve_owning_window<E>(
     }
 }
 
-/// Whether an attached sheet blocks `element` from input.
-///
-/// Element ownership maps a sheet's controls to the window it is attached to
-/// (issue #4392), so a token taken from that window before a sheet opened
-/// still passes the ownership checks while the sheet is modal over it (issue
-/// #4697). This walks `AXParent` from the element and reports a block when a
-/// window or sheet on the way has an `AXSheet` child the element is not
-/// inside. An `AXMenu` that answers `AXParent` as absent ends the walk clear;
-/// a failed read of it does not. Which window the element belongs to is the
-/// exact-target gate's question, not this one. `None` means a role, parent or
-/// child list could not be read; callers refuse.
+fn sheet_read_error(attribute: &str, role: &str, status: i32) {
+    tracing::warn!(attribute, role, status, "sheet guard: incomplete AX read");
+}
+
+unsafe fn owned_element(ptr: AXUIElementRef) -> RetainedElement {
+    unsafe {
+        let retained = RetainedElement::retain(ptr as usize);
+        CFRelease(ptr as CFTypeRef);
+        retained
+    }
+}
+
+fn same_ax(a: &RetainedElement, b: &RetainedElement) -> bool {
+    unsafe { core_foundation::base::CFEqual(a.as_ptr() as CFTypeRef, b.as_ptr() as CFTypeRef) != 0 }
+}
+
+/// Check the upward sheet chain. Only a semantic popup action may also prove
+/// its path downward from the exact window when that chain is unreadable.
 ///
 /// # Safety
-///
-/// `element` must be a valid `AXUIElementRef` for the duration of the call.
-pub unsafe fn element_blocked_by_sheet(element: AXUIElementRef) -> Option<bool> {
+/// `element` must remain live throughout the call.
+pub(crate) unsafe fn element_blocked_by_sheet(
+    element: AXUIElementRef,
+    popup_window: Option<u32>,
+) -> Option<bool> {
+    use super::bindings::*;
     blocked_by_sheet(
         RetainedElement::retain(element as usize),
-        role_of,
-        parent_of,
-        is_absent,
-        |element| unsafe {
-            let children =
-                super::bindings::copy_children_checked(element.as_ptr() as AXUIElementRef).ok()?;
-            Some(
-                children
-                    .into_iter()
-                    .map(|child| {
-                        let retained = RetainedElement::retain(child as usize);
-                        CFRelease(child as CFTypeRef);
-                        retained
-                    })
-                    .collect(),
-            )
+        |e| {
+            copy_string_attr_checked(e.as_ptr() as AXUIElementRef, "AXRole")
+                .inspect_err(|&err| sheet_read_error("AXRole", "unknown", err))
+                .ok()
         },
-        |a, b| unsafe {
-            core_foundation::base::CFEqual(a.as_ptr() as CFTypeRef, b.as_ptr() as CFTypeRef) != 0
+        |e, role| match copy_element_attr_checked(e.as_ptr() as AXUIElementRef, "AXParent") {
+            Ok(parent) => Some(Some(owned_element(parent))),
+            Err(err) if err == kAXErrorNoValue || err == kAXErrorAttributeUnsupported => Some(None),
+            Err(err) => {
+                sheet_read_error("AXParent", role, err);
+                None
+            }
+        },
+        |e, role| {
+            copy_children_checked(e.as_ptr() as AXUIElementRef)
+                .inspect_err(|&err| sheet_read_error("AXChildren", role, err))
+                .ok()
+                .map(|children| children.into_iter().map(|ptr| owned_element(ptr)).collect())
+        },
+        same_ax,
+        |item, menu| {
+            let id = popup_window?;
+            let window = owned_element(
+                copy_element_attr_checked(element, "AXWindow")
+                    .inspect_err(|&err| sheet_read_error("AXWindow", "AXMenuItem", err))
+                    .ok()?,
+            );
+            if ax_get_window_id(window.as_ptr() as AXUIElementRef) != Some(id) {
+                return None;
+            }
+            let visible = |e: &RetainedElement| {
+                let ptr = e.as_ptr() as AXUIElementRef;
+                element_screen_rect(ptr).is_some() && copy_bool_attr(ptr, "AXHidden") != Some(true)
+            };
+            listed_popup(window, item, menu, role_of, children_of, same_ax, visible)
         },
     )
+}
+
+fn listed_popup<E: Clone>(
+    window: E,
+    item: &E,
+    menu: Option<&E>,
+    role: impl Fn(&E) -> Option<String>,
+    children: impl Fn(&E, usize) -> Vec<E>,
+    same: impl Fn(&E, &E) -> bool,
+    visible: impl Fn(&E) -> bool,
+) -> Option<E> {
+    if role(&window)? != "AXWindow" || !visible(item) {
+        return None;
+    }
+    subtree_contains(
+        window.clone(),
+        item,
+        |node, room| match role(node).as_deref() {
+            Some("AXSheet" | "AXMenu" | "AXWebArea") | None => vec![],
+            Some("AXWindow") if !same(node, &window) => vec![],
+            _ => children(node, room),
+        },
+        |node, target| {
+            role(node).as_deref() == Some("AXMenu")
+                && menu.is_none_or(|m| same(node, m))
+                && visible(node)
+                && children(node, MAX_MENU_SEARCH_NODES)
+                    .iter()
+                    .any(|child| same(child, target))
+        },
+        MAX_MENU_SEARCH_NODES,
+    )
+    .then_some(window)
 }
 
 /// The ancestry walk behind [`element_blocked_by_sheet`], over any element
@@ -513,36 +572,59 @@ pub unsafe fn element_blocked_by_sheet(element: AXUIElementRef) -> Option<bool> 
 fn blocked_by_sheet<E>(
     start: E,
     role: impl Fn(&E) -> Option<String>,
-    parent: impl Fn(&E) -> Option<E>,
-    absent: impl Fn(&E, &str) -> bool,
-    children: impl Fn(&E) -> Option<Vec<E>>,
+    parent: impl Fn(&E, &str) -> Option<Option<E>>,
+    children: impl Fn(&E, &str) -> Option<Vec<E>>,
     same: impl Fn(&E, &E) -> bool,
+    popup: impl FnOnce(&E, Option<&E>) -> Option<E>,
 ) -> Option<bool> {
     let mut ancestry = vec![start];
-    for _ in 0..MAX_ANCESTRY_DEPTH {
-        let current = ancestry.last()?;
-        let current_role = role(current)?;
-        if matches!(current_role.as_str(), "AXWindow" | "AXSheet") {
-            for child in children(current)? {
-                if role(&child)? == "AXSheet" && !ancestry.iter().any(|a| same(a, &child)) {
-                    return Some(true);
-                }
+    let check = |node: &E, name: &str, path: &[E]| {
+        for child in children(node, name)? {
+            if role(&child)? == "AXSheet" && !path.iter().any(|a| same(a, &child)) {
+                return Some(true);
             }
         }
-        if matches!(current_role.as_str(), "AXWindow" | "AXApplication") {
-            return Some(false);
+        Some(false)
+    };
+    for _ in 0..MAX_ANCESTRY_DEPTH {
+        let current = ancestry.last()?;
+        let Some(name) = role(current) else { break };
+        match name.as_str() {
+            "AXWindow" => return check(current, &name, &ancestry),
+            "AXSheet" if check(current, &name, &ancestry)? => return Some(true),
+            "AXApplication" => return Some(false),
+            _ => {}
         }
-        let Some(next) = parent(current) else {
-            // A context or Catalyst menu has no parent and draws above every
-            // window, so no sheet can cover it.
-            return (current_role == "AXMenu" && absent(current, "AXParent")).then_some(false);
+        let Some(next) = parent(current, &name) else {
+            break;
+        };
+        let Some(next) = next else {
+            if name == "AXMenu" {
+                return Some(false);
+            }
+            tracing::debug!(role = name, "sheet guard: missing AXParent");
+            break;
         };
         if ancestry.iter().any(|a| same(a, &next)) {
+            tracing::warn!(role = name, "sheet guard: cyclic AXParent");
             return None;
         }
         ancestry.push(next);
     }
-    None
+    if ancestry.len() > MAX_ANCESTRY_DEPTH {
+        tracing::warn!("sheet guard: AXParent depth limit");
+        return None;
+    }
+    let item = ancestry.first()?;
+    if role(item)? != "AXMenuItem" {
+        return None;
+    }
+    let Some(window) = popup(item, ancestry.get(1)) else {
+        tracing::debug!("sheet guard: popup membership unproven");
+        return None;
+    };
+    tracing::debug!("sheet guard: rechecking window for listed popup item");
+    check(&window, "AXWindow", &[])
 }
 
 /// The process's focused AX element, but only when it provably belongs to the
@@ -1043,10 +1125,15 @@ mod tests {
         super::blocked_by_sheet(
             start,
             |&i| (tree[i].0 != "?").then(|| tree[i].0.to_owned()),
-            |&i| tree[i].1,
-            |i, attr| attr == "AXParent" && parent_absent(i),
-            |&i| Some((0..tree.len()).filter(|&c| tree[c].1 == Some(i)).collect()),
+            |&i, _| {
+                tree[i]
+                    .1
+                    .map(Some)
+                    .or_else(|| parent_absent(&i).then_some(None))
+            },
+            |&i, _| Some((0..tree.len()).filter(|&c| tree[c].1 == Some(i)).collect()),
             |a, b| a == b,
+            |_, _| None,
         )
     }
 
@@ -1113,17 +1200,29 @@ mod tests {
             "AXMenuItem",
         ];
         let check = |window: Option<Vec<usize>>, items: Vec<usize>| {
+            let role = |&i: &usize| Some(roles[i].to_owned());
+            let children = |&i: &usize, _: &str| match i {
+                0 => window.clone(),
+                2 => Some(items.clone()),
+                _ => Some(vec![]),
+            };
             super::blocked_by_sheet(
                 3,
-                |&i| Some(roles[i].to_owned()),
-                |&i| (i == 3).then_some(2),
-                |_, _| false,
-                |&i| match i {
-                    0 => window.clone(),
-                    2 => Some(items.clone()),
-                    _ => Some(vec![]),
-                },
+                role,
+                |&i, _| (i == 3).then_some(Some(2)),
+                children,
                 |a, b| a == b,
+                |item, menu| {
+                    super::listed_popup(
+                        0,
+                        item,
+                        menu,
+                        role,
+                        |i, _| children(i, "").unwrap_or_default(),
+                        |a, b| a == b,
+                        |_| true,
+                    )
+                },
             )
         };
         assert_eq!(check(Some(vec![1, 2]), vec![3]), Some(false));
@@ -1132,6 +1231,27 @@ mod tests {
         assert_eq!(check(Some(vec![1]), vec![3]), None);
         assert_eq!(check(Some(vec![1, 2]), vec![5]), None);
         assert_eq!(check(Some(vec![1, 2]), vec![]), None);
+    }
+
+    #[test]
+    fn unreadable_item_parent_requires_visible_menu_and_exact_item() {
+        let roles = ["AXWindow", "AXGroup", "AXMenu", "AXMenuItem", "AXMenu"];
+        let children: &[&[usize]] = &[&[1], &[2], &[3], &[], &[]];
+        let check = |menu: Option<usize>, hidden| {
+            super::listed_popup(
+                0,
+                &3,
+                menu.as_ref(),
+                |&i| Some(roles[i].to_string()),
+                |&i, _| children[i].to_vec(),
+                |a, b| a == b,
+                |&i| i != hidden,
+            )
+        };
+        assert_eq!(check(None, 4), Some(0));
+        assert_eq!(check(Some(4), 4), None);
+        assert_eq!(check(None, 2), None);
+        assert_eq!(check(None, 3), None);
     }
 
     #[test]

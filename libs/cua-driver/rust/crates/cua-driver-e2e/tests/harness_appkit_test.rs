@@ -3515,6 +3515,7 @@ fn harness_appkit_popup_click_keeps_front_key_focus_background() {
                 }),
             );
             assert!(!opened.is_error(), "popup click failed: {}", opened.text());
+            assert_eq!(opened.structured()["verified"], true, "{}", opened.text());
 
             let open = snapshot_elements(driver, pid, wid);
             let item = element_index_containing(open.tree_text(), "AXMenuItem \"Research\"")
@@ -3538,9 +3539,12 @@ fn harness_appkit_popup_click_keeps_front_key_focus_background() {
 
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                if snapshot_elements(driver, pid, wid)
-                    .tree_text()
-                    .contains("popup_value=Research")
+                let after = snapshot_elements(driver, pid, wid);
+                if after.tree_text().contains("popup_value=Research")
+                    && after
+                        .tree_text()
+                        .lines()
+                        .any(|line| line.contains("pop-team") && line.contains("Research"))
                 {
                     break;
                 }
