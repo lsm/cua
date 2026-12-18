@@ -2381,6 +2381,15 @@ fn harness_appkit_button_effects() {
                             "{id}: {}",
                             snapshot.tree_text()
                         );
+                        let elements = snapshot.structured()["elements"].as_array().unwrap();
+                        assert!(elements
+                            .iter()
+                            .any(|e| e["title"] == "Delete" && e["enabled"] == true));
+                        if id == "effect-Finish" {
+                            assert!(elements
+                                .iter()
+                                .any(|e| e["title"] == "Finished" && e["enabled"] == false));
+                        }
                         assert_eq!(
                             snapshot.tree_text().contains("AXSheet"),
                             matches!(id, "effect-Delete" | "effect-Idle")
