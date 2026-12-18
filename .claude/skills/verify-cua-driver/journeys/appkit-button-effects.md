@@ -21,3 +21,8 @@ token from the same fixture window. Compare the receipt with the next AX read.
 Require five clicks, passing background isolation checks and a stopped worker.
 Record the source SHA and evidence directory. The hosted macOS native lane
 also runs this cell. Identify which environment supplied the evidence.
+
+In the native lane, also check
+`open_panel_buttons_are_read_and_pressed_at_either_window_id`.
+Press Cancel using the Open panel's own window ID. Require a confirmed
+receipt and verify that CoreGraphics no longer lists that sheet.

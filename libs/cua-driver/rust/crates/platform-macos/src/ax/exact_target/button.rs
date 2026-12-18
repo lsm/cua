@@ -21,8 +21,12 @@ fn same_element(a: &RetainedElement, b: &RetainedElement) -> bool {
 struct Read(Instant);
 
 impl Read {
-    fn with_button<T>(button: &RetainedElement, f: impl FnOnce(&Self) -> Option<T>) -> Option<T> {
-        let read = Self(Instant::now() + BUDGET);
+    fn with_button<T>(
+        button: &RetainedElement,
+        budget: Duration,
+        f: impl FnOnce(&Self) -> Option<T>,
+    ) -> Option<T> {
+        let read = Self(Instant::now() + budget);
         let result = f(&read);
         unsafe {
             AXUIElementSetMessagingTimeout(
@@ -102,7 +106,8 @@ pub(crate) struct Probe {
     window: RetainedElement,
     id: u32,
     title: String,
-    in_sheet: bool,
+    enclosing_sheet: Option<RetainedElement>,
+    sheet_addressed: bool,
 }
 
 impl Probe {
@@ -110,28 +115,42 @@ impl Probe {
     /// The caller holds a live AX element through dispatch.
     pub(crate) unsafe fn before(element: AXUIElementRef, id: u32, title: &str) -> Option<Self> {
         let button = RetainedElement::retain(element as usize);
-        Read::with_button(&button, |read| {
+        Read::with_button(&button, BUDGET, |read| {
             let (window, ancestor) = read.ancestry(&button)?;
-            let in_sheet = match (ancestor, read.sheet(&window, id)?) {
-                (None, None) => false,
-                (Some(parent), Some(sheet)) if same_element(&parent, &sheet) => true,
+            let root = ax_get_window_id(read.bound(&window)?)?;
+            // Only the button's own sheet can authorize a non-parent address.
+            if id != root && ax_get_window_id(read.bound(ancestor.as_ref()?)?) != Some(id) {
+                return None;
+            }
+            let enclosing_sheet = match (ancestor, read.sheet(&window, root)?) {
+                (None, None) => None,
+                (Some(parent), Some(sheet)) if same_element(&parent, &sheet) => Some(sheet),
                 _ => return None,
             };
             let (live, enabled) = read.state(&button)?;
             (enabled && live == title).then(|| Self {
                 button: button.clone(),
                 window,
-                id,
+                id: root,
                 title: live,
-                in_sheet,
+                enclosing_sheet,
+                sheet_addressed: id != root,
             })
         })
     }
 
-    fn effect(&self, read: &Read) -> Option<Effect> {
-        let sheet = read.sheet(&self.window, self.id)?;
-        if self.in_sheet {
-            return sheet.is_none().then_some(Effect::Closed);
+    fn effect(&self, read: &Read, settling: bool) -> Option<Effect> {
+        let mut sheet = read.sheet(&self.window, self.id)?;
+        if let Some(original) = &self.enclosing_sheet {
+            // AppKit can leave the same sheet attached during its closing animation.
+            while let Some(current) = sheet {
+                if !settling || !same_element(original, &current) {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+                sheet = read.sheet(&self.window, self.id)?;
+            }
+            return Some(Effect::Closed);
         }
         let (window, ancestor) = read.ancestry(&self.button)?;
         if !same_element(&window, &self.window) || ancestor.is_some() {
@@ -146,10 +165,15 @@ impl Probe {
     }
 
     pub(crate) fn confirmed_effect(self) -> Option<&'static str> {
-        Read::with_button(&self.button, |read| {
-            let first = self.effect(read)?;
+        let budget = if self.sheet_addressed {
+            Duration::from_millis(500)
+        } else {
+            BUDGET
+        };
+        Read::with_button(&self.button, budget, |read| {
+            let first = self.effect(read, self.sheet_addressed)?;
             std::thread::sleep(Duration::from_millis(25));
-            let second = self.effect(read)?;
+            let second = self.effect(read, false)?;
             match (first, second) {
                 (Effect::Closed, Effect::Closed) => Some(" Its sheet closed."),
                 (Effect::Opened(a), Effect::Opened(b)) if same_element(&a, &b) => {
