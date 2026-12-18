@@ -38,6 +38,9 @@ on affected Linux and Windows targets. Follow the [harness guide](../../../libs/
 for full certification. A focused run establishes the selected fixture behavior only.
 Name any unavailable lane and the reason in the report.
 
+For native macOS button presses, follow the [AppKit button journey](journeys/appkit-button-effects.md).
+It checks the receipt against the fixture after each press.
+
 ## Verify exact-window activation across Spaces
 
 Run `CI: Rust macOS unit` on the candidate branch. The synthetic two-window
