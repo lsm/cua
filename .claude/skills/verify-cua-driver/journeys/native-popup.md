@@ -12,20 +12,37 @@ Run these focused cells at the candidate commit.
 - `macos-appkit-cached-click-identity-ax-foreground` must still return
   `stale_element_token` when a button changes identity.
 
-In Safari and Chrome open a local page with two identical selects over a link.
-Use this fixture in the guest. The link changes the URL fragment if pressed.
+In Safari and Chrome open this local page in the guest. Both controls have
+the same accessible name and 48 options. The output records change events.
+The link changes the URL fragment if pressed.
 
 ```html
-<select><option>Noon</option><option>Dawn</option></select>
-<select><option>Noon</option><option>Dawn</option></select>
+<select aria-label="Select Time"></select>
+<select aria-label="Select Time"></select>
 <a href="#hit" style="display:block;height:150px">Under the popup</a>
+<output>Unchanged</output>
+<script>
+  document.querySelectorAll("select").forEach((select, index) => {
+    for (let n = 0; n < 48; n++) {
+      const hour = Math.floor(n / 2) % 12 || 12
+      const minutes = n % 2 ? "30" : "00"
+      select.add(new Option(hour + ":" + minutes + (n < 24 ? " AM" : " PM")))
+    }
+    select.addEventListener("change", () => {
+      document.querySelector("output").value += " / " + (index + 1) + " " + select.value
+    })
+  })
+</script>
 ```
 
-Read the window, press the second popup by token in foreground mode, then read
-again. Check that the press saw the open menu even when it appears beside the
-web area. Click Dawn by its AXMenuItem token. Repeat from a reload with
-`action: "pick"` if advertised. Read both original controls again. Only the
-second should show Dawn and the URL must be unchanged.
+Read the window. Press the first popup by token in foreground mode and read
+again. Press the fresh AXMenuItem for 5:00 AM. Repeat on the second popup for
+10:00 PM. Check that each press saw the menu even when it appeared beside
+the web area. Use the default press action without text entry or coordinates.
+
+Read both controls again. Require 5:00 AM on the first, 10:00 PM on the
+second, `Unchanged / 1 5:00 AM / 2 10:00 PM` in the output and no URL change.
+Repeat from a reload with `action: "pick"` on the items if advertised.
 
 Repeat after dismissing the menu and with a different window ID. Require a
 refusal and unchanged controls. When the AX parent read fails, check the
