@@ -295,8 +295,34 @@ fn menu_appeared(
     }
 }
 
-/// Whether an AXMenu holding at least one item is among `element`'s children
-/// or siblings, or in the window beside the web area. SwiftUI publishes a
+/// The non-empty AXMenus found near a pressed control.
+struct NearbyMenus {
+    /// One is among the control's children or siblings: it belongs to it.
+    local: bool,
+    /// Menus found elsewhere in the window, beside the web area. They can
+    /// belong to any control, so only one that was not there before the press
+    /// counts as the press's popup.
+    window: Vec<crate::ax::snapshot::RetainedElement>,
+}
+
+impl NearbyMenus {
+    /// Whether a menu the press opened is present, given the menus seen
+    /// `before` it.
+    fn opened_since(&self, before: &NearbyMenus) -> bool {
+        self.local
+            || self.window.iter().any(|menu| {
+                !before.window.iter().any(|old| unsafe {
+                    core_foundation::base::CFEqual(
+                        menu.as_ptr() as core_foundation::base::CFTypeRef,
+                        old.as_ptr() as core_foundation::base::CFTypeRef,
+                    ) != 0
+                })
+            })
+    }
+}
+
+/// The AXMenus holding at least one item among `element`'s children or
+/// siblings, or in the window beside the web area. SwiftUI publishes a
 /// `Menu`'s open menu among both children and siblings;
 /// AppKit puts it under the popup button or menu bar item. Each read is
 /// capped at `MENU_READ_TIMEOUT` and none starts after `deadline`, so an app
@@ -305,7 +331,7 @@ unsafe fn menu_beside(
     element: AXUIElementRef,
     window_id: u32,
     deadline: std::time::Instant,
-) -> bool {
+) -> NearbyMenus {
     use crate::ax::bindings::AXUIElementSetMessagingTimeout;
     let left = || deadline.saturating_duration_since(std::time::Instant::now());
     // Caps `node`'s next read at what is left of the budget; false, and no
@@ -350,13 +376,16 @@ unsafe fn menu_beside(
     }
     // The element is the snapshot's; give it the walker's bound back.
     let _ = AXUIElementSetMessagingTimeout(element, crate::ax::tree::AX_MESSAGING_TIMEOUT_SECONDS);
-    let mut found = false;
+    let mut found = NearbyMenus {
+        local: false,
+        window: Vec::new(),
+    };
     let mut nodes = std::collections::VecDeque::from(nodes);
     let mut remaining = WINDOW_MENU_BUDGET.saturating_sub(nodes.len() - local_count);
     let mut visited = 0;
     while let Some(node) = nodes.pop_front() {
         visited += 1;
-        let role = (!found && bound(node))
+        let role = bound(node)
             .then(|| copy_string_attr(node, "AXRole"))
             .flatten();
         if visited > local_count
@@ -373,7 +402,15 @@ unsafe fn menu_beside(
         }
         if role.as_deref() == Some("AXMenu") && bound(node) {
             let items = copy_children(node);
-            found = !items.is_empty();
+            if !items.is_empty() {
+                if visited <= local_count {
+                    found.local = true;
+                } else {
+                    found
+                        .window
+                        .push(crate::ax::snapshot::RetainedElement::retain(node as usize));
+                }
+            }
             for item in items {
                 CFRelease(item as CFTypeRef);
             }
@@ -2736,10 +2773,12 @@ fn perform_ax_click(
         .then(|| unsafe { crate::ax::web_effect::PageProbe::before_press(pid, element) })
         .flatten();
     // A control that already shows a menu gives the wait nothing to see.
-    let menu_wait = wait_for_menu && opens_menu(ax_action, &role) && {
-        let deadline = std::time::Instant::now() + MENU_OPEN_TIMEOUT;
-        unsafe { !menu_beside(element, window_id, deadline) }
-    };
+    let menus_before = (wait_for_menu && opens_menu(ax_action, &role))
+        .then(|| {
+            let deadline = std::time::Instant::now() + MENU_OPEN_TIMEOUT;
+            unsafe { menu_beside(element, window_id, deadline) }
+        })
+        .filter(|menus| !menus.local);
     let button = (role == "AXButton"
         && ax_action == "AXPress"
         && advertised.iter().any(|a| a == "AXPress")
@@ -2843,9 +2882,9 @@ fn perform_ax_click(
 
     // The app publishes the menu after the press returns; wait so a snapshot
     // taken right after this call finds its items.
-    let menu_opened = menu_wait.then(|| {
+    let menu_opened = menus_before.as_ref().map(|before| {
         menu_appeared(
-            |deadline| unsafe { menu_beside(element, window_id, deadline) },
+            |deadline| unsafe { menu_beside(element, window_id, deadline).opened_since(before) },
             MENU_OPEN_TIMEOUT,
             SELECTION_READBACK_POLL,
         )

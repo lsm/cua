@@ -3515,7 +3515,12 @@ fn harness_appkit_popup_click_keeps_front_key_focus_background() {
                 }),
             );
             assert!(!opened.is_error(), "popup click failed: {}", opened.text());
-            assert_eq!(opened.structured()["effect"], "confirmed", "{}", opened.text());
+            assert_eq!(
+                opened.structured()["effect"],
+                "confirmed",
+                "{}",
+                opened.text()
+            );
 
             let open = snapshot_elements(driver, pid, wid);
             let item = element_index_containing(open.tree_text(), "AXMenuItem \"Research\"")

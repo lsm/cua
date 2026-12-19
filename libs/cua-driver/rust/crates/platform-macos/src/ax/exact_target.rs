@@ -360,31 +360,50 @@ unsafe fn in_menu_listed_by_window(
     window_id: u32,
     element: AXUIElementRef,
 ) -> bool {
-    let Some(menu) = detached_menu(
-        RetainedElement::retain(element as usize),
-        role_of,
-        parent_of,
-        is_absent,
-    ) else {
-        return false;
-    };
+    let item = RetainedElement::retain(element as usize);
+    let detached = detached_menu(item.clone(), role_of, parent_of, is_absent);
     let mut listed = false;
     for window in copy_ax_windows(app) {
         if !listed && ax_get_window_id(window) == Some(window_id) {
-            listed = subtree_contains(
-                RetainedElement::retain(window as usize),
-                &menu,
-                children_of,
-                |a, b| {
-                    core_foundation::base::CFEqual(a.as_ptr() as CFTypeRef, b.as_ptr() as CFTypeRef)
-                        != 0
-                },
-                MAX_MENU_SEARCH_NODES,
-            );
+            let window = RetainedElement::retain(window as usize);
+            listed = match &detached {
+                Some(menu) => subtree_contains(
+                    window.clone(),
+                    menu,
+                    children_of,
+                    same_ax,
+                    MAX_MENU_SEARCH_NODES,
+                ),
+                // Unreadable ancestry: the same downward proof the sheet
+                // check uses, from the window AX lists under this id.
+                None => {
+                    role_of(&item).as_deref() == Some("AXMenuItem")
+                        && listed_in_window(window, &item, None)
+                }
+            };
         }
         CFRelease(window as CFTypeRef);
     }
     listed
+}
+
+/// Whether `item` is listed under a visible menu of `window` (or directly
+/// under a closed select), searched downward without crossing sheets or other
+/// windows.
+fn listed_in_window(
+    window: RetainedElement,
+    item: &RetainedElement,
+    menu: Option<&RetainedElement>,
+) -> bool {
+    let visible = |e: &RetainedElement| {
+        let ptr = e.as_ptr() as AXUIElementRef;
+        // SAFETY: a RetainedElement holds a +1 reference on a live element.
+        unsafe {
+            super::bindings::element_screen_rect(ptr).is_some()
+                && copy_bool_attr(ptr, "AXHidden") != Some(true)
+        }
+    };
+    listed_popup(window, item, menu, role_of, children_of, same_ax, visible).is_some()
 }
 
 fn children_of(element: &RetainedElement, max: usize) -> Vec<RetainedElement> {
@@ -543,11 +562,7 @@ pub(crate) unsafe fn element_blocked_by_sheet(
             if ax_get_window_id(window.as_ptr() as AXUIElementRef) != Some(id) {
                 return None;
             }
-            let visible = |e: &RetainedElement| {
-                let ptr = e.as_ptr() as AXUIElementRef;
-                element_screen_rect(ptr).is_some() && copy_bool_attr(ptr, "AXHidden") != Some(true)
-            };
-            listed_popup(window, item, menu, role_of, children_of, same_ax, visible)
+            listed_in_window(window.clone(), item, menu).then_some(window)
         },
     )
 }
