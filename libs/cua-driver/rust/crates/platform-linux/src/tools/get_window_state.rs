@@ -1598,6 +1598,7 @@ impl Tool for GetWindowStateTool {
                                 max_depth,
                             },
                             focus_probe: None,
+                            sites: String::new(),
                         },
                         &mut content,
                         &mut structured,

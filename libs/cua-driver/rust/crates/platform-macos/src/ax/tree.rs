@@ -1323,6 +1323,17 @@ fn origin_of(url: &str) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
+/// The origin of each web area of a walk in walk order, one per line, with an
+/// empty line for an area without one.
+pub(crate) fn web_area_origins(nodes: &[AXNode]) -> String {
+    nodes
+        .iter()
+        .filter(|node| is_web_content_role(&node.role))
+        .map(|node| node.web_origin.as_deref().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn is_web_content_role(role: &str) -> bool {
     let normalized = role
         .chars()
@@ -1422,15 +1433,6 @@ fn format_node_line(node: &AXNode) -> String {
         .filter(|d| node.title.as_ref() != Some(*d))
     {
         parts.push_str(&format!(" ({})", d));
-    }
-
-    // A web area names its origin, so a re-read sees a frame change site.
-    if let Some(origin) = node
-        .web_origin
-        .as_ref()
-        .filter(|_| is_web_content_role(&node.role))
-    {
-        parts.push_str(&format!(" origin={origin}"));
     }
 
     // Bracketed metadata block (identifier, help, actions). An unindexed row
@@ -1931,18 +1933,6 @@ mod tests {
     }
 
     #[test]
-    fn a_web_area_row_names_its_origin() {
-        let mut area = text_field(None, None);
-        area.role = "AXWebArea".into();
-        area.element_index = None;
-        area.web_origin = Some("https://pay.example".into());
-        assert!(format_node_line(&area).ends_with(" origin=https://pay.example"));
-        let mut field = text_field(None, None);
-        field.web_origin = Some("https://pay.example".into());
-        assert!(!format_node_line(&field).contains("origin="));
-    }
-
-    #[test]
     fn an_empty_field_shows_its_placeholder_apart_from_the_value() {
         // #3786: the hint never stands in for the value, so an empty field
         // reads as empty instead of as its placeholder.
@@ -2091,6 +2081,28 @@ mod tests {
         ] {
             assert_eq!(super::origin_of(url).as_deref(), origin, "{url}");
         }
+    }
+
+    #[test]
+    fn web_area_origins_list_each_area_in_walk_order() {
+        let area = |origin: Option<&str>| {
+            let mut node = text_field(None, None);
+            node.role = "AXWebArea".into();
+            node.web_origin = origin.map(str::to_owned);
+            node
+        };
+        let mut field = text_field(None, None);
+        field.web_origin = Some("https://shop.example".into());
+        let nodes = [
+            area(Some("https://shop.example")),
+            field,
+            area(None),
+            area(Some("https://pay.example")),
+        ];
+        assert_eq!(
+            super::web_area_origins(&nodes),
+            "https://shop.example\n\nhttps://pay.example"
+        );
     }
 }
 

@@ -1101,6 +1101,10 @@ impl Tool for GetWindowStateTool {
                         max_depth: Some(max_depth),
                     },
                     focus_probe: Some(&focus_probe),
+                    sites: tree_result
+                        .as_ref()
+                        .map(|tree| crate::ax::tree::web_area_origins(&tree.nodes))
+                        .unwrap_or_default(),
                 },
                 &mut content,
                 &mut structured,
