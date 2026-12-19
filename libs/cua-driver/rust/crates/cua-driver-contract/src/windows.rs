@@ -317,6 +317,14 @@ pub struct WindowElement {
     /// area's document URL. Windows and Linux omit this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// macOS only: the origin of the innermost web area, including a frame,
+    /// that holds the element. Absent when that area's URL has no origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_origin: Option<String>,
+    /// macOS only: `true` on the application's focused element. A `since`
+    /// read keeps this element even when its row did not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
 }
 
 /// A readable native row with no action handle: static text, a label, a
@@ -405,8 +413,8 @@ pub struct WindowStateOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
     /// `diff`, `no_change`, or the reason a full read was returned instead
-    /// (`unknown_snapshot`, `other_window`, `view_changed`, `too_much_changed`,
-    /// `diff_too_large`, `no_snapshot`).
+    /// (`unknown_snapshot`, `other_window`, `view_changed`, `site_changed`,
+    /// `too_much_changed`, `diff_too_large`, `no_snapshot`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_status: Option<String>,
     /// Added/changed/removed rows against `since`, one per line.

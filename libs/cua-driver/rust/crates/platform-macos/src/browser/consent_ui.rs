@@ -464,6 +464,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
             scroll_path: vec![],
         }
     }
@@ -697,6 +698,7 @@ mod tests {
                     budget.stop_for_timeout();
                 }
                 trees.push(TreeWalkResult {
+                    web_areas: Vec::new(),
                     nodes: vec![button],
                     tree_markdown: String::new(),
                     truncated: false,

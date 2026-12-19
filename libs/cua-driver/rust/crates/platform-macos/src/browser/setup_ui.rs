@@ -2302,6 +2302,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
             scroll_path: vec![],
         }
     }
@@ -2315,6 +2316,7 @@ mod tests {
 
     fn tree(nodes: Vec<AXNode>) -> TreeWalkResult {
         TreeWalkResult {
+            web_areas: Vec::new(),
             tree_markdown: String::new(),
             nodes,
             truncated: false,
@@ -3005,6 +3007,7 @@ mod tests {
     #[test]
     fn pixel_fallback_requires_committed_navigation_and_complete_ax_proof() {
         let truncated = TreeWalkResult {
+            web_areas: Vec::new(),
             tree_markdown: String::new(),
             nodes: Vec::new(),
             truncated: true,
