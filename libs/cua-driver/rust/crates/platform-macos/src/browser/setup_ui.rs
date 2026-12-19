@@ -2700,6 +2700,7 @@ mod tests {
             url: None,
             in_web_content: false,
             web_origin: None,
+            web_path: None,
             scroll_path: vec![],
         }
     }

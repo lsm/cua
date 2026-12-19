@@ -65,6 +65,13 @@ pub fn web_origin(url: &str) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
+/// The path of an HTTP(S) web area's document URL, without its query or
+/// fragment, or `None` for any other URL.
+pub fn web_path(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.path().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +169,22 @@ mod tests {
             ("not a url", None),
         ] {
             assert_eq!(super::web_origin(url).as_deref(), origin, "{url}");
+        }
+    }
+
+    #[test]
+    fn web_path_drops_the_query_and_fragment() {
+        for (url, path) in [
+            (
+                "https://Shop.Example/cart/pay?step=2#top",
+                Some("/cart/pay"),
+            ),
+            ("http://localhost:3000", Some("/")),
+            ("blob:https://pay.example/0f1e", None),
+            ("about:blank", None),
+            ("not a url", None),
+        ] {
+            assert_eq!(super::web_path(url).as_deref(), path, "{url}");
         }
     }
 }

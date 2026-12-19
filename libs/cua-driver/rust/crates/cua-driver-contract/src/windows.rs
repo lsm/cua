@@ -318,6 +318,10 @@ pub struct WindowElement {
     /// that holds the element. Absent when that area's URL has no origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_origin: Option<String>,
+    /// macOS only: the path of that web area's HTTP(S) document URL, without
+    /// its query or fragment. Absent when `web_origin` is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_path: Option<String>,
     /// macOS only: `true` on the application's focused element. A `since`
     /// read keeps this element even when its row did not change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
