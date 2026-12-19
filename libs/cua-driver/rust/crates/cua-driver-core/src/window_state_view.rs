@@ -685,10 +685,12 @@ fn retain_elements(
         return;
     }
     if let (Some(keep), Some(Value::Array(elements))) = (keep, obj.get_mut("elements")) {
+        // The focused element stays, so a `since` read still says which has focus.
         elements.retain(|e| {
-            e.get("element_index")
-                .and_then(Value::as_u64)
-                .is_some_and(|i| keep.contains(&i))
+            e.get("focused") == Some(&Value::Bool(true))
+                || e.get("element_index")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|i| keep.contains(&i))
         });
         // `returned_element_count` counts the `elements` this response carries.
         let returned = elements.len();
@@ -2058,6 +2060,26 @@ mod tests {
             assert_eq!(s3["elements"], json!([]), "{format}");
             assert_eq!(s3["returned_element_count"], 0, "{format}");
         }
+    }
+
+    #[test]
+    fn a_since_read_keeps_the_focused_element() {
+        let window = 7106;
+        let (mut c1, mut s1) = payload("s000000e1", OLD);
+        apply(&opts(json!({})), &ctx(window), &mut c1, &mut s1);
+        let (mut c2, mut s2) = payload("s000000e2", OLD);
+        s2["elements"][1]["focused"] = json!(true);
+        apply(
+            &opts(json!({"tree_format": "elements", "since": "s000000e1"})),
+            &ctx(window),
+            &mut c2,
+            &mut s2,
+        );
+        assert_eq!(s2["since_status"], "no_change");
+        assert_eq!(
+            s2["elements"],
+            json!([{"element_index": 2, "focused": true}])
+        );
     }
 
     #[test]

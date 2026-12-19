@@ -6565,7 +6565,8 @@ export type WindowElement = {
      */
     webOrigin?: string,
     /**
-     * macOS only: `true` on the application's focused element.
+     * macOS only: `true` on the application's focused element. A `since`
+     * read keeps this element even when its row did not change.
      */
     focused?: boolean
 }
