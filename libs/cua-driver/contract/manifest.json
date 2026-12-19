@@ -1623,6 +1623,12 @@
                     "null"
                   ]
                 },
+                "focused": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "frame": {
                   "properties": {
                     "h": {
@@ -1708,6 +1714,12 @@
                   ]
                 },
                 "value_description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "web_origin": {
                   "type": [
                     "string",
                     "null"

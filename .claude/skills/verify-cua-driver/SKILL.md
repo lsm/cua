@@ -41,6 +41,8 @@ Name any unavailable lane and the reason in the report.
 For native macOS button presses, follow the [AppKit button journey](journeys/appkit-button-effects.md).
 It checks the receipt against the fixture after each press.
 
+For element web origins and focus, follow the [web origin journey](journeys/web-origin-and-focus.md).
+
 ## Verify exact-window activation across Spaces
 
 Run `CI: Rust macOS unit` on the candidate branch. The synthetic two-window

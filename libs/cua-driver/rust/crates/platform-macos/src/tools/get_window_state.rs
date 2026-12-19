@@ -415,7 +415,7 @@ impl Tool for GetWindowStateTool {
         let prefetched_capture = prefetch_capture(should_capture, want_tree, move || {
             crate::capture::screenshot_window_image(window_id)
         });
-        let (tree_result, prepared_snapshot) = if want_tree {
+        let (tree_result, prepared_snapshot, focused) = if want_tree {
             let q = query.clone();
             // `timeout_ms` bounds the walk itself: it returns the partial tree
             // when the budget runs out. The outer deadline is only a backstop
@@ -430,14 +430,20 @@ impl Tool for GetWindowStateTool {
                     cua_driver_core::walk_budget::WalkBudget::new(timeout_ms, max_elements),
                 );
                 let payload = crate::ax::snapshot::AxSnapshot::from_nodes(&tree.nodes);
-                (tree, payload)
+                // An unresponsive app would hold this read for the messaging timeout.
+                let focused = (!tree.nodes.is_empty()
+                    && tree.walk.stop
+                        != Some(cua_driver_core::walk_budget::WalkStop::AppUnresponsive))
+                .then(|| focused_node(pid, &tree).and_then(|node| node.element_index))
+                .flatten();
+                (tree, payload, focused)
             });
             // A launching app is waited on for up to `timeout_ms` before the
             // walk's own `timeout_ms` starts (see `ax::launch`).
             let backstop =
                 std::time::Duration::from_millis(timeout_ms) * 2 + AX_WALK_BACKSTOP_GRACE;
             match tokio::time::timeout(backstop, walk_future).await {
-                Ok(Ok((tree, payload))) => (Some(tree), Some(payload)),
+                Ok(Ok((tree, payload, focused))) => (Some(tree), Some(payload), focused),
                 Ok(Err(e)) => return ToolResult::error(format!("AX tree walk failed: {e}")),
                 Err(_elapsed) => {
                     return ToolResult::error(format!(
@@ -450,7 +456,7 @@ impl Tool for GetWindowStateTool {
                 }
             }
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         // The window can close, or its CGWindow can be re-parented onto another
@@ -752,6 +758,7 @@ impl Tool for GetWindowStateTool {
             (None, Some(r)) if scope_matched => build_elements_array_with_token(&r.nodes, None),
             _ => Vec::new(),
         };
+        let elements_json = mark_focused(elements_json, focused);
         let elements_json = cua_driver_core::element_query::project_elements_for_query(
             elements_json,
             query.as_deref(),
@@ -1070,6 +1077,10 @@ impl Tool for GetWindowStateTool {
                         max_depth: Some(max_depth),
                     },
                     focus_probe: Some(&focus_probe),
+                    sites: tree_result
+                        .as_ref()
+                        .map(|tree| tree.web_areas.join("\n"))
+                        .unwrap_or_default(),
                 },
                 &mut content,
                 &mut structured,
@@ -1091,9 +1102,26 @@ fn focused_element_description(
     pid: i32,
     tree: Option<&crate::ax::tree::TreeWalkResult>,
 ) -> Option<String> {
+    let node = focused_node(pid, tree?)?;
+    let index = node.element_index.unwrap_or_default();
+    let label = node
+        .title
+        .as_deref()
+        .or(node.description.as_deref())
+        .or(node.identifier.as_deref());
+    Some(match label {
+        Some(label) => format!("[{index}] {} \"{label}\"", node.role),
+        None => format!("[{index}] {}", node.role),
+    })
+}
+
+/// The indexed row of this walk that is the app's focused UI element.
+fn focused_node(
+    pid: i32,
+    tree: &crate::ax::tree::TreeWalkResult,
+) -> Option<&crate::ax::tree::AXNode> {
     use crate::ax::bindings::{copy_element_attr, AXUIElementCreateApplication};
     use core_foundation::base::{CFEqual, CFRelease, CFTypeRef};
-    let tree = tree?;
     unsafe {
         let app = AXUIElementCreateApplication(pid);
         if app.is_null() {
@@ -1107,24 +1135,24 @@ fn focused_element_description(
                 && node.element_ptr != 0
                 && CFEqual(node.element_ptr as CFTypeRef, focused as CFTypeRef) != 0
         });
-        let described = found.map(|node| {
-            let label = node
-                .title
-                .as_deref()
-                .or(node.description.as_deref())
-                .or(node.identifier.as_deref());
-            match label {
-                Some(label) => format!(
-                    "[{}] {} \"{label}\"",
-                    node.element_index.unwrap_or_default(),
-                    node.role
-                ),
-                None => format!("[{}] {}", node.element_index.unwrap_or_default(), node.role),
-            }
-        });
         CFRelease(focused as CFTypeRef);
-        described
+        found
     }
+}
+
+/// Mark the entry of the focused element, when it is one of `elements`.
+fn mark_focused(
+    mut elements: Vec<serde_json::Value>,
+    focused: Option<usize>,
+) -> Vec<serde_json::Value> {
+    if let Some(entry) = focused.and_then(|index| {
+        elements
+            .iter_mut()
+            .find(|entry| entry["element_index"] == index)
+    }) {
+        entry["focused"] = serde_json::Value::Bool(true);
+    }
+    elements
 }
 
 /// Turn an unresolvable window scope into a structured refusal, or `None` when
@@ -1538,6 +1566,9 @@ fn element_entry(node: &crate::ax::tree::AXNode, snapshot_id: Option<u32>) -> se
     // tell which tab's page the tree shows.
     if let Some(url) = node.url.clone() {
         entry["url"] = serde_json::Value::String(url);
+    }
+    if let Some(origin) = node.web_origin.clone() {
+        entry["web_origin"] = serde_json::Value::String(origin);
     }
     if let Some(frame) = frame {
         entry["frame"] = frame;
@@ -2105,6 +2136,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
             scroll_path: vec![],
         }
     }
@@ -2332,7 +2364,7 @@ mod tests {
 
         let observations = build_observations(&nodes);
         assert_eq!(observations.len(), 1);
-        assert!(observations[0].frame.is_none());
+        assert!(observations[0].row.frame.is_none());
 
         let mut structured = serde_json::json!({
             "window_id": 456,
@@ -2350,6 +2382,42 @@ mod tests {
             Ok(true),
             "omitting non-finite frames must pass get_window_state output validation"
         );
+    }
+
+    #[test]
+    fn elements_carry_their_web_origin_and_focus() {
+        let mut nodes = vec![
+            node(
+                Some(0),
+                "AXTextField",
+                Some("Search"),
+                1,
+                None,
+                None,
+                vec![],
+            ),
+            node(
+                Some(1),
+                "AXTextField",
+                Some("Card number"),
+                2,
+                None,
+                None,
+                vec![],
+            ),
+            node(Some(2), "AXButton", Some("Back"), 1, None, None, vec![]),
+        ];
+        nodes[0].web_origin = Some("https://shop.example".into());
+        nodes[1].web_origin = Some("https://pay.example".into());
+        let elements = mark_focused(build_elements_array_with_token(&nodes, None), Some(1));
+        assert_eq!(elements[0]["web_origin"], "https://shop.example");
+        assert_eq!(elements[1]["web_origin"], "https://pay.example");
+        assert!(elements[2].get("web_origin").is_none());
+        assert_eq!(elements[1]["focused"], true);
+        assert!(elements[0].get("focused").is_none());
+        assert!(elements[2].get("focused").is_none());
+        let unfocused = mark_focused(build_elements_array_with_token(&nodes, None), None);
+        assert!(unfocused.iter().all(|entry| entry.get("focused").is_none()));
     }
 
     #[test]

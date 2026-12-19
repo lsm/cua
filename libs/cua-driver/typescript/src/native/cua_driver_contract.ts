@@ -6393,7 +6393,17 @@ export type WindowElement = {
      * macOS only, from `AXURL`: a link's navigation target, or a web
      * area's document URL. Windows and Linux omit this.
      */
-    url?: string
+    url?: string,
+    /**
+     * macOS only: the origin of the innermost web area, including a frame,
+     * that holds the element. Absent when that area's URL has no origin.
+     */
+    webOrigin?: string,
+    /**
+     * macOS only: `true` on the application's focused element. A `since`
+     * read keeps this element even when its row did not change.
+     */
+    focused?: boolean
 }
 
 /**
@@ -6435,7 +6445,9 @@ const FfiConverterTypeWindowElement = (() => {
                 frame: FfiConverterOptionalTypeElementFrame.read(from),
                 min: FfiConverterOptionalFloat64.read(from),
                 max: FfiConverterOptionalFloat64.read(from),
-                url: FfiConverterOptionalString.read(from)
+                url: FfiConverterOptionalString.read(from),
+                webOrigin: FfiConverterOptionalString.read(from),
+                focused: FfiConverterOptionalBoolean.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -6458,6 +6470,8 @@ const FfiConverterTypeWindowElement = (() => {
             FfiConverterOptionalFloat64.write(value.min, into);
             FfiConverterOptionalFloat64.write(value.max, into);
             FfiConverterOptionalString.write(value.url, into);
+            FfiConverterOptionalString.write(value.webOrigin, into);
+            FfiConverterOptionalBoolean.write(value.focused, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterUInt64.allocationSize(value.elementIndex) +
@@ -6478,7 +6492,9 @@ const FfiConverterTypeWindowElement = (() => {
              FfiConverterOptionalTypeElementFrame.allocationSize(value.frame) +
              FfiConverterOptionalFloat64.allocationSize(value.min) +
              FfiConverterOptionalFloat64.allocationSize(value.max) +
-             FfiConverterOptionalString.allocationSize(value.url);
+             FfiConverterOptionalString.allocationSize(value.url) +
+             FfiConverterOptionalString.allocationSize(value.webOrigin) +
+             FfiConverterOptionalBoolean.allocationSize(value.focused);
 
         }
     };
@@ -6603,8 +6619,8 @@ export type WindowStateOutput = {
     since?: string,
     /**
      * `diff`, `no_change`, or the reason a full read was returned instead
-     * (`unknown_snapshot`, `other_window`, `view_changed`, `too_much_changed`,
-     * `diff_too_large`, `no_snapshot`).
+     * (`unknown_snapshot`, `other_window`, `view_changed`, `site_changed`,
+     * `too_much_changed`, `diff_too_large`, `no_snapshot`).
      */
     sinceStatus?: string,
     /**

@@ -4356,6 +4356,32 @@ fn run_frame_roundtrip(spec: &BrowserSpec) {
             );
             wait_for_value(&child_server, "txt-input", "oopif-route");
 
+            #[cfg(target_os = "macos")]
+            {
+                let origin = |url: &str| url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+                let native = fixture.driver.call(
+                    "get_window_state",
+                    serde_json::json!({
+                        "pid": fixture.pid as i64,
+                        "window_id": fixture.window_id,
+                        "tree_format": "elements",
+                    }),
+                );
+                assert!(!native.is_error(), "native state failed: {}", native.raw);
+                let origins: HashSet<&str> = native.structured()["elements"]
+                    .as_array()
+                    .expect("elements")
+                    .iter()
+                    .filter_map(|element| element["web_origin"].as_str())
+                    .collect();
+                for expected in [origin(fixture.server.page_url()), origin(&child_url)] {
+                    assert!(
+                        origins.contains(expected.as_str()),
+                        "no element carries web_origin {expected}: {origins:?}"
+                    );
+                }
+            }
+
             Observation::delivered(vec![OracleKind::FixtureState], Evidence::default())
         })
     });
