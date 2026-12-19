@@ -111,6 +111,10 @@ pub struct AXNode {
     /// This trust marker is independent of actionable ancestry because
     /// AXWebArea is commonly non-actionable and therefore has no element index.
     pub in_web_content: bool,
+    /// The origin of the innermost web area holding this node, from that
+    /// area's `AXURL`. A web area whose URL has no origin sets `None` for its
+    /// subtree, so a frame never takes its parent's origin.
+    pub web_origin: Option<String>,
     /// Walk-local ids of scrollable ancestors, with the outermost first.
     pub scroll_path: Vec<u64>,
 }
@@ -565,6 +569,7 @@ fn walk_tree_with_web_content(
                 None,
                 false,
                 false,
+                None,
                 &[],
                 &mut next_scroll_id,
                 &mut nodes,
@@ -843,6 +848,7 @@ unsafe fn walk_element(
     parent_index: Option<usize>,
     in_native_menu: bool,
     in_web_content: bool,
+    web_origin: Option<&str>,
     scroll_path: &[u64],
     next_scroll_id: &mut u64,
     nodes: &mut Vec<AXNode>,
@@ -893,6 +899,13 @@ unsafe fn walk_element(
     if in_web_content && !include_web_content {
         return;
     }
+    let area_origin;
+    let web_origin = if is_web_content_role(&role) {
+        area_origin = attrs.url(NodeAttr::Url).as_deref().and_then(origin_of);
+        area_origin.as_deref()
+    } else {
+        web_origin
+    };
     let extended_path;
     let child_scroll_path = if matches!(
         role.as_str(),
@@ -985,6 +998,7 @@ unsafe fn walk_element(
                 parent_index,
                 in_native_menu,
                 in_web_content,
+                web_origin,
                 child_scroll_path,
                 next_scroll_id,
                 nodes,
@@ -1078,6 +1092,7 @@ unsafe fn walk_element(
                 parent_index,
                 in_native_menu,
                 in_web_content,
+                web_origin,
                 child_scroll_path,
                 next_scroll_id,
                 nodes,
@@ -1163,6 +1178,7 @@ unsafe fn walk_element(
             selected: control_state.selected,
             url: control_state.url.clone(),
             in_web_content,
+            web_origin: web_origin.map(str::to_owned),
             scroll_path: scroll_path.to_vec(),
         }
     } else {
@@ -1202,6 +1218,7 @@ unsafe fn walk_element(
             selected: control_state.selected,
             url: control_state.url.clone(),
             in_web_content,
+            web_origin: web_origin.map(str::to_owned),
             scroll_path: scroll_path.to_vec(),
         }
     };
@@ -1240,6 +1257,7 @@ unsafe fn walk_element(
             next_parent,
             in_native_menu,
             in_web_content,
+            web_origin,
             child_scroll_path,
             next_scroll_id,
             nodes,
@@ -1296,6 +1314,13 @@ impl SiblingShares {
         }
         self.held / self.children + usize::from(position < self.held % self.children)
     }
+}
+
+/// The serialized origin of a web area's document URL, or `None` for a URL
+/// with an opaque origin such as `about:blank` or `data:`.
+fn origin_of(url: &str) -> Option<String> {
+    let origin = url::Url::parse(url).ok()?.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
 fn is_web_content_role(role: &str) -> bool {
@@ -1747,6 +1772,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
             scroll_path: vec![],
         };
         assert_eq!(
@@ -1791,6 +1817,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
             scroll_path: vec![],
         };
         assert_eq!(
@@ -1829,6 +1856,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
             scroll_path: vec![],
         };
         let rendered = format_node_line(&node);
@@ -1888,6 +1916,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
             scroll_path: Vec::new(),
         }
     }
@@ -2015,6 +2044,31 @@ mod tests {
         assert!(role_exposes_link_url("AXWebArea"));
         for role in ["AXButton", "AXStaticText", "AXImage", "AXTextField"] {
             assert!(!role_exposes_link_url(role), "{role}");
+        }
+    }
+
+    #[test]
+    fn web_area_origin_comes_from_its_document_url() {
+        for (url, origin) in [
+            (
+                "https://Shop.Example:443/cart?step=pay#top",
+                Some("https://shop.example"),
+            ),
+            (
+                "https://pay.example:8443/frame",
+                Some("https://pay.example:8443"),
+            ),
+            (
+                "http://user:secret@localhost:3000/",
+                Some("http://localhost:3000"),
+            ),
+            ("blob:https://pay.example/0f1e", Some("https://pay.example")),
+            ("about:blank", None),
+            ("data:text/html,<p>x</p>", None),
+            ("file:///tmp/page.html", None),
+            ("not a url", None),
+        ] {
+            assert_eq!(super::origin_of(url).as_deref(), origin, "{url}");
         }
     }
 }

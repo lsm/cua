@@ -1,0 +1,20 @@
+# Verify web origins and focus
+
+`get_window_state` elements carry `web_origin`, the origin of the innermost
+web area or frame that holds them, and `focused` on the focused element.
+
+Run the standalone browser lane on macOS with Chrome, case
+`browser_frame_roundtrip`. The page is served from `127.0.0.1` and its
+out-of-process frame from `localhost`, so they are different origins.
+
+```sh
+cargo test -p cua-driver-e2e --test standalone_browser_behavior_test -- --nocapture standalone_browser_frames
+```
+
+After the frame round trip, the test reads the browser window with
+`tree_format:"elements"`. Require at least one element with each origin.
+An `about:blank` or `data:` frame has no tuple origin, so its elements carry
+no `web_origin` and never inherit the parent page origin.
+
+For `focused`, click into a web text field, read the window, and require
+`focused: true` on that field only. Record the source SHA and the browser.

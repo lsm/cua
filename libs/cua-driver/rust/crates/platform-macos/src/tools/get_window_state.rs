@@ -39,7 +39,7 @@ pub(crate) const WALK_LIMITS: cua_driver_core::walk_defaults::WalkLimits =
 fn def() -> &'static ToolDef {
     DEF.get_or_init(|| ToolDef {
         name: "get_window_state".into(),
-        description: "Snapshot a window: the accessibility tree plus a screenshot. By default the tree is ONE compact Markdown rendering (`tree_format:\"markdown\"`): a row `[N]` is addressed with `element_token` `<snapshot_id>:N`, where `snapshot_id` is in the response header and in structuredContent. `tree_format:\"elements\"` returns the structured `elements` array instead (`element_index`, `element_token`, `role`, `label`, `value`, `actions`, `url` on links, `automation_id` from `AXIdentifier`, `frame`, `parent_index`, `depth`); `\"both\"` returns both (about twice the size). Pass the token to click, type_text, press_key, etc.\n\
+        description: "Snapshot a window: the accessibility tree plus a screenshot. By default the tree is ONE compact Markdown rendering (`tree_format:\"markdown\"`): a row `[N]` is addressed with `element_token` `<snapshot_id>:N`, where `snapshot_id` is in the response header and in structuredContent. `tree_format:\"elements\"` returns the structured `elements` array instead (`element_index`, `element_token`, `role`, `label`, `value`, `actions`, `url` on links, `web_origin` in web content, `focused` on the focused element, `automation_id` from `AXIdentifier`, `frame`, `parent_index`, `depth`); `\"both\"` returns both (about twice the size). Pass the token to click, type_text, press_key, etc.\n\
             \n\
             START NARROW: a read walks at most 250 nodes by default (or the saved `get_window_state.max_elements` from `set_config`; `get_config` shows it) and says `Tree truncated at max_elements=…` (`truncated:true`) when it stops; raise `max_elements`, or use `query` (case-insensitive substring, `a|b` for either; matching rows plus ancestors, or a `0 of N elements match` line) and `max_depth`. Indices and tokens stay valid for the whole snapshot. `verbose:true` adds `_note` and the full `background_input` report; `full_output:true` restores the previous full response (both representations, all metadata, ≤2 000 nodes).\n\
             \n\
@@ -776,6 +776,11 @@ impl Tool for GetWindowStateTool {
             (None, Some(r)) if scope_matched => build_elements_array_with_token(&r.nodes, None),
             _ => Vec::new(),
         };
+        let focused = tree_result
+            .as_ref()
+            .and_then(|tree| focused_node(pid, tree))
+            .and_then(|node| node.element_index);
+        let elements_json = mark_focused(elements_json, focused);
         let elements_json = cua_driver_core::element_query::project_elements_for_query(
             elements_json,
             query.as_deref(),
@@ -1115,9 +1120,26 @@ fn focused_element_description(
     pid: i32,
     tree: Option<&crate::ax::tree::TreeWalkResult>,
 ) -> Option<String> {
+    let node = focused_node(pid, tree?)?;
+    let index = node.element_index.unwrap_or_default();
+    let label = node
+        .title
+        .as_deref()
+        .or(node.description.as_deref())
+        .or(node.identifier.as_deref());
+    Some(match label {
+        Some(label) => format!("[{index}] {} \"{label}\"", node.role),
+        None => format!("[{index}] {}", node.role),
+    })
+}
+
+/// The indexed row of this walk that is the app's focused UI element.
+fn focused_node(
+    pid: i32,
+    tree: &crate::ax::tree::TreeWalkResult,
+) -> Option<&crate::ax::tree::AXNode> {
     use crate::ax::bindings::{copy_element_attr, AXUIElementCreateApplication};
     use core_foundation::base::{CFEqual, CFRelease, CFTypeRef};
-    let tree = tree?;
     unsafe {
         let app = AXUIElementCreateApplication(pid);
         if app.is_null() {
@@ -1131,24 +1153,24 @@ fn focused_element_description(
                 && node.element_ptr != 0
                 && CFEqual(node.element_ptr as CFTypeRef, focused as CFTypeRef) != 0
         });
-        let described = found.map(|node| {
-            let label = node
-                .title
-                .as_deref()
-                .or(node.description.as_deref())
-                .or(node.identifier.as_deref());
-            match label {
-                Some(label) => format!(
-                    "[{}] {} \"{label}\"",
-                    node.element_index.unwrap_or_default(),
-                    node.role
-                ),
-                None => format!("[{}] {}", node.element_index.unwrap_or_default(), node.role),
-            }
-        });
         CFRelease(focused as CFTypeRef);
-        described
+        found
     }
+}
+
+/// Mark the entry of the focused element, when it is one of `elements`.
+fn mark_focused(
+    mut elements: Vec<serde_json::Value>,
+    focused: Option<usize>,
+) -> Vec<serde_json::Value> {
+    if let Some(entry) = focused.and_then(|index| {
+        elements
+            .iter_mut()
+            .find(|entry| entry["element_index"] == index)
+    }) {
+        entry["focused"] = serde_json::Value::Bool(true);
+    }
+    elements
 }
 
 /// Turn an unresolvable window scope into a structured refusal, or `None` when
@@ -1560,6 +1582,9 @@ fn element_entry(node: &crate::ax::tree::AXNode, snapshot_id: Option<u32>) -> se
     // tell which tab's page the tree shows.
     if let Some(url) = node.url.clone() {
         entry["url"] = serde_json::Value::String(url);
+    }
+    if let Some(origin) = node.web_origin.clone() {
+        entry["web_origin"] = serde_json::Value::String(origin);
     }
     if let Some(frame) = frame {
         entry["frame"] = frame;
@@ -2131,6 +2156,7 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
             scroll_path: vec![],
         }
     }
@@ -2309,6 +2335,42 @@ mod tests {
         assert_eq!(frame["y"], 2.5);
         assert_eq!(frame["w"], 33.0);
         assert_eq!(frame["h"], 44.0);
+    }
+
+    #[test]
+    fn elements_carry_their_web_origin_and_focus() {
+        let mut nodes = vec![
+            node(
+                Some(0),
+                "AXTextField",
+                Some("Search"),
+                1,
+                None,
+                None,
+                vec![],
+            ),
+            node(
+                Some(1),
+                "AXTextField",
+                Some("Card number"),
+                2,
+                None,
+                None,
+                vec![],
+            ),
+            node(Some(2), "AXButton", Some("Back"), 1, None, None, vec![]),
+        ];
+        nodes[0].web_origin = Some("https://shop.example".into());
+        nodes[1].web_origin = Some("https://pay.example".into());
+        let elements = mark_focused(build_elements_array_with_token(&nodes, None), Some(1));
+        assert_eq!(elements[0]["web_origin"], "https://shop.example");
+        assert_eq!(elements[1]["web_origin"], "https://pay.example");
+        assert!(elements[2].get("web_origin").is_none());
+        assert_eq!(elements[1]["focused"], true);
+        assert!(elements[0].get("focused").is_none());
+        assert!(elements[2].get("focused").is_none());
+        let unfocused = mark_focused(build_elements_array_with_token(&nodes, None), None);
+        assert!(unfocused.iter().all(|entry| entry.get("focused").is_none()));
     }
 
     #[test]

@@ -25,6 +25,7 @@ cua-driver-contract = { path = "../cua-driver-contract" }
 cursor-overlay = { path = "../cursor-overlay" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+url = "2.5"
 clipboard-rs = "0.3.5"
 # macOS system bindings
 core-foundation = "0.10"

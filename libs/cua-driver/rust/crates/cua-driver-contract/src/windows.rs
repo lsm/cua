@@ -317,6 +317,13 @@ pub struct WindowElement {
     /// area's document URL. Windows and Linux omit this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// macOS only: the origin of the innermost web area, including a frame,
+    /// that holds the element. Absent when that area's URL has no origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_origin: Option<String>,
+    /// macOS only: `true` on the application's focused element.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
 }
 
 /// A readable native row with no action handle: static text, a label, a

@@ -6558,7 +6558,16 @@ export type WindowElement = {
      * macOS only, from `AXURL`: a link's navigation target, or a web
      * area's document URL. Windows and Linux omit this.
      */
-    url?: string
+    url?: string,
+    /**
+     * macOS only: the origin of the innermost web area, including a frame,
+     * that holds the element. Absent when that area's URL has no origin.
+     */
+    webOrigin?: string,
+    /**
+     * macOS only: `true` on the application's focused element.
+     */
+    focused?: boolean
 }
 
 /**
@@ -6600,7 +6609,9 @@ const FfiConverterTypeWindowElement = (() => {
                 frame: FfiConverterOptionalTypeElementFrame.read(from),
                 min: FfiConverterOptionalFloat64.read(from),
                 max: FfiConverterOptionalFloat64.read(from),
-                url: FfiConverterOptionalString.read(from)
+                url: FfiConverterOptionalString.read(from),
+                webOrigin: FfiConverterOptionalString.read(from),
+                focused: FfiConverterOptionalBoolean.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -6623,6 +6634,8 @@ const FfiConverterTypeWindowElement = (() => {
             FfiConverterOptionalFloat64.write(value.min, into);
             FfiConverterOptionalFloat64.write(value.max, into);
             FfiConverterOptionalString.write(value.url, into);
+            FfiConverterOptionalString.write(value.webOrigin, into);
+            FfiConverterOptionalBoolean.write(value.focused, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterUInt64.allocationSize(value.elementIndex) +
@@ -6643,7 +6656,9 @@ const FfiConverterTypeWindowElement = (() => {
              FfiConverterOptionalTypeElementFrame.allocationSize(value.frame) +
              FfiConverterOptionalFloat64.allocationSize(value.min) +
              FfiConverterOptionalFloat64.allocationSize(value.max) +
-             FfiConverterOptionalString.allocationSize(value.url);
+             FfiConverterOptionalString.allocationSize(value.url) +
+             FfiConverterOptionalString.allocationSize(value.webOrigin) +
+             FfiConverterOptionalBoolean.allocationSize(value.focused);
 
         }
     };
