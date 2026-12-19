@@ -6565,6 +6565,11 @@ export type WindowElement = {
      */
     webOrigin?: string,
     /**
+     * macOS only: the path of that web area's HTTP(S) document URL, without
+     * its query or fragment. Absent with `web_origin`.
+     */
+    webPath?: string,
+    /**
      * macOS only: `true` on the application's focused element. A `since`
      * read keeps this element even when its row did not change.
      */
@@ -6612,6 +6617,7 @@ const FfiConverterTypeWindowElement = (() => {
                 max: FfiConverterOptionalFloat64.read(from),
                 url: FfiConverterOptionalString.read(from),
                 webOrigin: FfiConverterOptionalString.read(from),
+                webPath: FfiConverterOptionalString.read(from),
                 focused: FfiConverterOptionalBoolean.read(from)
             };
         }
@@ -6636,6 +6642,7 @@ const FfiConverterTypeWindowElement = (() => {
             FfiConverterOptionalFloat64.write(value.max, into);
             FfiConverterOptionalString.write(value.url, into);
             FfiConverterOptionalString.write(value.webOrigin, into);
+            FfiConverterOptionalString.write(value.webPath, into);
             FfiConverterOptionalBoolean.write(value.focused, into);
         }
         allocationSize(value: TypeName): number {
@@ -6659,6 +6666,7 @@ const FfiConverterTypeWindowElement = (() => {
              FfiConverterOptionalFloat64.allocationSize(value.max) +
              FfiConverterOptionalString.allocationSize(value.url) +
              FfiConverterOptionalString.allocationSize(value.webOrigin) +
+             FfiConverterOptionalString.allocationSize(value.webPath) +
              FfiConverterOptionalBoolean.allocationSize(value.focused);
 
         }

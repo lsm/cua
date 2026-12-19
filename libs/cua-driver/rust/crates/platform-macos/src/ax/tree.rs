@@ -115,6 +115,9 @@ pub struct AXNode {
     /// area's `AXURL`. A web area whose URL has no origin sets `None` for its
     /// subtree, so a frame never takes its parent's origin.
     pub web_origin: Option<String>,
+    /// The path of that web area's HTTP(S) document URL, without its query
+    /// or fragment.
+    pub web_path: Option<String>,
     /// Walk-local ids of scrollable ancestors, with the outermost first.
     pub scroll_path: Vec<u64>,
 }
@@ -578,6 +581,7 @@ fn walk_tree_with_web_content(
                 false,
                 false,
                 None,
+                None,
                 &[],
                 &mut next_scroll_id,
                 &mut nodes,
@@ -859,6 +863,7 @@ unsafe fn walk_element(
     in_native_menu: bool,
     in_web_content: bool,
     web_origin: Option<&str>,
+    web_path: Option<&str>,
     scroll_path: &[u64],
     next_scroll_id: &mut u64,
     nodes: &mut Vec<AXNode>,
@@ -910,16 +915,20 @@ unsafe fn walk_element(
     if in_web_content && !include_web_content {
         return;
     }
-    let area_origin;
-    let web_origin = if is_web_content_role(&role) {
-        area_origin = attrs
-            .url(NodeAttr::Url)
+    let (area_origin, area_path);
+    let (web_origin, web_path) = if is_web_content_role(&role) {
+        let url = attrs.url(NodeAttr::Url);
+        area_origin = url
             .as_deref()
             .and_then(cua_driver_core::window_inspection::web_origin);
+        area_path = area_origin.as_ref().and(
+            url.as_deref()
+                .and_then(cua_driver_core::window_inspection::web_path),
+        );
         web_areas.push(area_origin.clone().unwrap_or_default());
-        area_origin.as_deref()
+        (area_origin.as_deref(), area_path.as_deref())
     } else {
-        web_origin
+        (web_origin, web_path)
     };
     let extended_path;
     let child_scroll_path = if matches!(
@@ -1014,6 +1023,7 @@ unsafe fn walk_element(
                 in_native_menu,
                 in_web_content,
                 web_origin,
+                web_path,
                 child_scroll_path,
                 next_scroll_id,
                 nodes,
@@ -1109,6 +1119,7 @@ unsafe fn walk_element(
                 in_native_menu,
                 in_web_content,
                 web_origin,
+                web_path,
                 child_scroll_path,
                 next_scroll_id,
                 nodes,
@@ -1196,6 +1207,7 @@ unsafe fn walk_element(
             url: control_state.url.clone(),
             in_web_content,
             web_origin: web_origin.map(str::to_owned),
+            web_path: web_path.map(str::to_owned),
             scroll_path: scroll_path.to_vec(),
         }
     } else {
@@ -1236,6 +1248,7 @@ unsafe fn walk_element(
             url: control_state.url.clone(),
             in_web_content,
             web_origin: web_origin.map(str::to_owned),
+            web_path: web_path.map(str::to_owned),
             scroll_path: scroll_path.to_vec(),
         }
     };
@@ -1275,6 +1288,7 @@ unsafe fn walk_element(
             in_native_menu,
             in_web_content,
             web_origin,
+            web_path,
             child_scroll_path,
             next_scroll_id,
             nodes,
@@ -1784,6 +1798,7 @@ mod tests {
             url: None,
             in_web_content: false,
             web_origin: None,
+            web_path: None,
             scroll_path: vec![],
         };
         assert_eq!(
@@ -1829,6 +1844,7 @@ mod tests {
             url: None,
             in_web_content: false,
             web_origin: None,
+            web_path: None,
             scroll_path: vec![],
         };
         assert_eq!(
@@ -1868,6 +1884,7 @@ mod tests {
             url: None,
             in_web_content: false,
             web_origin: None,
+            web_path: None,
             scroll_path: vec![],
         };
         let rendered = format_node_line(&node);
@@ -1928,6 +1945,7 @@ mod tests {
             url: None,
             in_web_content: false,
             web_origin: None,
+            web_path: None,
             scroll_path: Vec::new(),
         }
     }
