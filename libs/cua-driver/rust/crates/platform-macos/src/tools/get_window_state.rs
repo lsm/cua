@@ -1103,7 +1103,7 @@ impl Tool for GetWindowStateTool {
                     focus_probe: Some(&focus_probe),
                     sites: tree_result
                         .as_ref()
-                        .map(|tree| crate::ax::tree::web_area_origins(&tree.nodes))
+                        .map(|tree| tree.web_areas.join("\n"))
                         .unwrap_or_default(),
                 },
                 &mut content,

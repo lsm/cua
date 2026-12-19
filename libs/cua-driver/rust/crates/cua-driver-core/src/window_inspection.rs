@@ -58,6 +58,13 @@ pub fn mark_browser_chrome_capture_coverage(
     });
 }
 
+/// The serialized origin of a web area's document URL, or `None` for a URL
+/// with an opaque origin such as `about:blank` or `data:`.
+pub fn web_origin(url: &str) -> Option<String> {
+    let origin = url::Url::parse(url).ok()?.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +137,31 @@ mod tests {
                 !public.contains(sensitive_key),
                 "coverage signal leaked a prompt-content field: {public}"
             );
+        }
+    }
+
+    #[test]
+    fn web_origin_comes_from_the_document_url() {
+        for (url, origin) in [
+            (
+                "https://Shop.Example:443/cart?step=pay#top",
+                Some("https://shop.example"),
+            ),
+            (
+                "https://pay.example:8443/frame",
+                Some("https://pay.example:8443"),
+            ),
+            (
+                "http://user:secret@localhost:3000/",
+                Some("http://localhost:3000"),
+            ),
+            ("blob:https://pay.example/0f1e", Some("https://pay.example")),
+            ("about:blank", None),
+            ("data:text/html,<p>x</p>", None),
+            ("file:///tmp/page.html", None),
+            ("not a url", None),
+        ] {
+            assert_eq!(super::web_origin(url).as_deref(), origin, "{url}");
         }
     }
 }

@@ -245,6 +245,9 @@ pub(crate) fn shown_placeholder(node: &AXNode) -> Option<&str> {
 }
 
 pub struct TreeWalkResult {
+    /// The origin of each web area the walk read, in walk order, empty for an
+    /// area without one. An area is listed even when it keeps no row.
+    pub web_areas: Vec<String>,
     pub tree_markdown: String,
     pub nodes: Vec<AXNode>,
     /// True when the walk was cut short by its node or time budget.
@@ -385,6 +388,7 @@ fn walk_tree_with_web_content(
     let mut lines: Vec<(usize, String)> = Vec::new(); // (depth, line)
     let mut index_counter = 0usize;
     let mut depth_truncated = false;
+    let mut web_areas = Vec::new();
     let mut window_scope: Option<WindowScope> = None;
     let mut ax_enumeration: Option<AXEnumerationSummary> = None;
 
@@ -392,6 +396,7 @@ fn walk_tree_with_web_content(
         let app_elem = AXUIElementCreateApplication(pid);
         if app_elem.is_null() {
             return TreeWalkResult {
+                web_areas: Vec::new(),
                 tree_markdown: String::new(),
                 nodes,
                 truncated: false,
@@ -420,6 +425,7 @@ fn walk_tree_with_web_content(
                 if let Some(scope) = scope_from_owner(&owner) {
                     CFRelease(app_elem as CFTypeRef);
                     return TreeWalkResult {
+                        web_areas: Vec::new(),
                         tree_markdown: String::new(),
                         nodes,
                         truncated: false,
@@ -470,6 +476,7 @@ fn walk_tree_with_web_content(
                     budget.stop_for_app_unresponsive();
                     let walk = budget.outcome();
                     return TreeWalkResult {
+                        web_areas: Vec::new(),
                         tree_markdown: walk.note().unwrap_or_default(),
                         nodes,
                         truncated: walk.truncated(),
@@ -513,6 +520,7 @@ fn walk_tree_with_web_content(
                             budget.stop_for_app_unresponsive();
                             let walk = budget.outcome();
                             return TreeWalkResult {
+                                web_areas: Vec::new(),
                                 tree_markdown: walk.note().unwrap_or_default(),
                                 nodes,
                                 truncated: walk.truncated(),
@@ -577,6 +585,7 @@ fn walk_tree_with_web_content(
                 &mut index_counter,
                 &mut budget,
                 &mut depth_truncated,
+                &mut web_areas,
                 max_depth,
                 include_web_content,
             );
@@ -604,6 +613,7 @@ fn walk_tree_with_web_content(
     }
 
     TreeWalkResult {
+        web_areas,
         tree_markdown,
         nodes,
         truncated: walk.truncated(),
@@ -856,6 +866,7 @@ unsafe fn walk_element(
     counter: &mut usize,
     budget: &mut WalkBudget,
     depth_truncated: &mut bool,
+    web_areas: &mut Vec<String>,
     max_depth: usize,
     include_web_content: bool,
 ) {
@@ -901,7 +912,11 @@ unsafe fn walk_element(
     }
     let area_origin;
     let web_origin = if is_web_content_role(&role) {
-        area_origin = attrs.url(NodeAttr::Url).as_deref().and_then(origin_of);
+        area_origin = attrs
+            .url(NodeAttr::Url)
+            .as_deref()
+            .and_then(cua_driver_core::window_inspection::web_origin);
+        web_areas.push(area_origin.clone().unwrap_or_default());
         area_origin.as_deref()
     } else {
         web_origin
@@ -1006,6 +1021,7 @@ unsafe fn walk_element(
                 counter,
                 budget,
                 depth_truncated,
+                web_areas,
                 max_depth,
                 include_web_content,
             );
@@ -1100,6 +1116,7 @@ unsafe fn walk_element(
                 counter,
                 budget,
                 depth_truncated,
+                web_areas,
                 max_depth,
                 include_web_content,
             );
@@ -1265,6 +1282,7 @@ unsafe fn walk_element(
             counter,
             budget,
             depth_truncated,
+            web_areas,
             max_depth,
             include_web_content,
         );
@@ -1314,24 +1332,6 @@ impl SiblingShares {
         }
         self.held / self.children + usize::from(position < self.held % self.children)
     }
-}
-
-/// The serialized origin of a web area's document URL, or `None` for a URL
-/// with an opaque origin such as `about:blank` or `data:`.
-fn origin_of(url: &str) -> Option<String> {
-    let origin = url::Url::parse(url).ok()?.origin();
-    origin.is_tuple().then(|| origin.ascii_serialization())
-}
-
-/// The origin of each web area of a walk in walk order, one per line, with an
-/// empty line for an area without one.
-pub(crate) fn web_area_origins(nodes: &[AXNode]) -> String {
-    nodes
-        .iter()
-        .filter(|node| is_web_content_role(&node.role))
-        .map(|node| node.web_origin.as_deref().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn is_web_content_role(role: &str) -> bool {
@@ -2056,53 +2056,6 @@ mod tests {
         for role in ["AXButton", "AXStaticText", "AXImage", "AXTextField"] {
             assert!(!role_exposes_link_url(role), "{role}");
         }
-    }
-
-    #[test]
-    fn web_area_origin_comes_from_its_document_url() {
-        for (url, origin) in [
-            (
-                "https://Shop.Example:443/cart?step=pay#top",
-                Some("https://shop.example"),
-            ),
-            (
-                "https://pay.example:8443/frame",
-                Some("https://pay.example:8443"),
-            ),
-            (
-                "http://user:secret@localhost:3000/",
-                Some("http://localhost:3000"),
-            ),
-            ("blob:https://pay.example/0f1e", Some("https://pay.example")),
-            ("about:blank", None),
-            ("data:text/html,<p>x</p>", None),
-            ("file:///tmp/page.html", None),
-            ("not a url", None),
-        ] {
-            assert_eq!(super::origin_of(url).as_deref(), origin, "{url}");
-        }
-    }
-
-    #[test]
-    fn web_area_origins_list_each_area_in_walk_order() {
-        let area = |origin: Option<&str>| {
-            let mut node = text_field(None, None);
-            node.role = "AXWebArea".into();
-            node.web_origin = origin.map(str::to_owned);
-            node
-        };
-        let mut field = text_field(None, None);
-        field.web_origin = Some("https://shop.example".into());
-        let nodes = [
-            area(Some("https://shop.example")),
-            field,
-            area(None),
-            area(Some("https://pay.example")),
-        ];
-        assert_eq!(
-            super::web_area_origins(&nodes),
-            "https://shop.example\n\nhttps://pay.example"
-        );
     }
 }
 
