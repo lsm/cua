@@ -4368,16 +4368,27 @@ fn run_frame_roundtrip(spec: &BrowserSpec) {
                     }),
                 );
                 assert!(!native.is_error(), "native state failed: {}", native.raw);
-                let origins: HashSet<&str> = native.structured()["elements"]
+                let pages: HashSet<(&str, &str)> = native.structured()["elements"]
                     .as_array()
                     .expect("elements")
                     .iter()
-                    .filter_map(|element| element["web_origin"].as_str())
+                    .filter_map(|element| {
+                        Some((
+                            element["web_origin"].as_str()?,
+                            element["web_path"].as_str().unwrap_or(""),
+                        ))
+                    })
                     .collect();
-                for expected in [origin(fixture.server.page_url()), origin(&child_url)] {
+                for url in [fixture.server.page_url(), child_url.as_str()] {
+                    let expected = origin(url);
+                    let path = url[expected.len()..]
+                        .split(['?', '#'])
+                        .next()
+                        .filter(|path| !path.is_empty())
+                        .unwrap_or("/");
                     assert!(
-                        origins.contains(expected.as_str()),
-                        "no element carries web_origin {expected}: {origins:?}"
+                        pages.contains(&(expected.as_str(), path)),
+                        "no element carries web_origin {expected} and web_path {path}: {pages:?}"
                     );
                 }
             }
