@@ -1424,6 +1424,15 @@ fn format_node_line(node: &AXNode) -> String {
         parts.push_str(&format!(" ({})", d));
     }
 
+    // A web area names its origin, so a re-read sees a frame change site.
+    if let Some(origin) = node
+        .web_origin
+        .as_ref()
+        .filter(|_| is_web_content_role(&node.role))
+    {
+        parts.push_str(&format!(" origin={origin}"));
+    }
+
     // Bracketed metadata block (identifier, help, actions). An unindexed row
     // shows only its help, which a group kept for its help has no other way
     // to show.
@@ -1919,6 +1928,18 @@ mod tests {
             web_origin: None,
             scroll_path: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_web_area_row_names_its_origin() {
+        let mut area = text_field(None, None);
+        area.role = "AXWebArea".into();
+        area.element_index = None;
+        area.web_origin = Some("https://pay.example".into());
+        assert!(format_node_line(&area).ends_with(" origin=https://pay.example"));
+        let mut field = text_field(None, None);
+        field.web_origin = Some("https://pay.example".into());
+        assert!(!format_node_line(&field).contains("origin="));
     }
 
     #[test]
