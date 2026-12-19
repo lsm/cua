@@ -19,6 +19,6 @@ no `web_origin` and never inherit the parent page origin.
 For `focused`, click into a web text field, read the window, and require
 `focused: true` on that field only. Record the source SHA and the browser.
 
-Origins stay out of . After a frame navigates to another site,
-a  read must return  with a full read, and
- must change.
+Origins stay out of `tree_markdown`. After a frame navigates to another site,
+a `since` read must return `since_status: site_changed` with a full read, and
+`ui_tree_revision` must change.
