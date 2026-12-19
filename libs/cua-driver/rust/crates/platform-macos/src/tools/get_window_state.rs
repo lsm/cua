@@ -1592,6 +1592,9 @@ fn element_entry(node: &crate::ax::tree::AXNode, snapshot_id: Option<u32>) -> se
     if let Some(origin) = node.web_origin.clone() {
         entry["web_origin"] = serde_json::Value::String(origin);
     }
+    if let Some(path) = node.web_path.clone() {
+        entry["web_path"] = serde_json::Value::String(path);
+    }
     if let Some(frame) = frame {
         entry["frame"] = frame;
     }
@@ -2163,6 +2166,7 @@ mod tests {
             url: None,
             in_web_content: false,
             web_origin: None,
+            web_path: None,
             scroll_path: vec![],
         }
     }
@@ -2368,9 +2372,12 @@ mod tests {
         ];
         nodes[0].web_origin = Some("https://shop.example".into());
         nodes[1].web_origin = Some("https://pay.example".into());
+        nodes[0].web_path = Some("/cart".into());
         let elements = mark_focused(build_elements_array_with_token(&nodes, None), Some(1));
         assert_eq!(elements[0]["web_origin"], "https://shop.example");
+        assert_eq!(elements[0]["web_path"], "/cart");
         assert_eq!(elements[1]["web_origin"], "https://pay.example");
+        assert!(elements[1].get("web_path").is_none());
         assert!(elements[2].get("web_origin").is_none());
         assert_eq!(elements[1]["focused"], true);
         assert!(elements[0].get("focused").is_none());
