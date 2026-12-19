@@ -6566,7 +6566,7 @@ export type WindowElement = {
     webOrigin?: string,
     /**
      * macOS only: the path of that web area's HTTP(S) document URL, without
-     * its query or fragment. Absent with `web_origin`.
+     * its query or fragment. Absent when `web_origin` is absent.
      */
     webPath?: string,
     /**
