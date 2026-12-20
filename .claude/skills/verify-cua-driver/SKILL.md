@@ -50,6 +50,11 @@ proof, use a disposable Mac with two ordinary desktops and one window from the
 same app on each. Call `bring_to_front` with the off-Space window ID and confirm
 that its desktop becomes active and the requested window has focus.
 
+## Verify native popup selection
+
+Follow the [popup journey](journeys/native-popup.md) for native menu discovery,
+selection and sheet refusals on macOS.
+
 ## Run the X11 proof in CI
 
 When the host cannot run X11, use `Linux / verification skill proof` in
