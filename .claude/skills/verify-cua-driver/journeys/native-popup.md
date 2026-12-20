@@ -3,9 +3,11 @@
 Use the disposable desktop and evidence procedure in the [verification skill](../SKILL.md).
 Run these focused cells at the candidate commit.
 
-- `macos-appkit-popup-click-ax-background` must report an open menu. Press
-  Research by its fresh menu item token. Check the original popup value, the
-  independent selection label and the front application's uninterrupted focus.
+- `macos-appkit-popup-click-ax-background` must be refused with
+  `popup_menu_would_raise_window`, with the popup value unchanged and the
+  window never raised. Then call `bring_to_front`, press the popup by token in
+  foreground mode and press Research by its fresh menu item token. Check the
+  original popup value and the independent selection label.
 - `macos-appkit-cached-click-sheet-ax-foreground` must return
   `attached_sheet_blocked` in both modes with zero underlying clicks. Close
   the sheet by its own control and check that the underlying button works.
