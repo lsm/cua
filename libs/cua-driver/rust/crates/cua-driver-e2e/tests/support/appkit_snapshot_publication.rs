@@ -478,7 +478,7 @@ fn harness_appkit_cached_click_cannot_press_behind_sheet() {
             );
             assert_eq!(
                 refused.structured()["refusal"]["code"],
-                "stale_element_token"
+                "attached_sheet_blocked"
             );
         }
         std::fs::write(directory.path().join("command"), "checkpoint").unwrap();

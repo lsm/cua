@@ -70,27 +70,33 @@ fn middle_click_result(pid: i32, idx: usize, delivery: MiddleClickDelivery) -> T
     }))
 }
 
-#[derive(Debug)]
-struct SheetBlockedTarget;
-impl std::fmt::Display for SheetBlockedTarget {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("An attached sheet blocks this element, or its ancestry could not be read. Call get_window_state and target the sheet.")
-    }
+#[derive(Debug, thiserror::Error)]
+enum SheetRefusal {
+    #[error("An attached sheet blocks this element.")]
+    Blocked,
+    #[error("Accessibility could not verify that this element is clear of sheets.")]
+    Unknown,
 }
-impl std::error::Error for SheetBlockedTarget {}
 
-fn ensure_sheet_target(element: &crate::ax::snapshot::RetainedElement) -> anyhow::Result<()> {
+fn ensure_sheet_target(
+    element: &crate::ax::snapshot::RetainedElement,
+    popup: Option<(i32, u32)>,
+) -> Result<(), SheetRefusal> {
     // SAFETY: a RetainedElement holds a +1 reference on a live element.
-    unsafe { ensure_sheet_clear(element.as_ptr() as AXUIElementRef) }
+    unsafe { ensure_sheet_clear(element.as_ptr() as AXUIElementRef, popup) }
 }
 
 /// # Safety
 /// `element` must be a live AXUIElementRef.
-unsafe fn ensure_sheet_clear(element: AXUIElementRef) -> anyhow::Result<()> {
-    if crate::ax::exact_target::element_blocked_by_sheet(element) != Some(false) {
-        anyhow::bail!(SheetBlockedTarget);
+unsafe fn ensure_sheet_clear(
+    element: AXUIElementRef,
+    popup: Option<(i32, u32)>,
+) -> Result<(), SheetRefusal> {
+    match crate::ax::exact_target::element_blocked_by_sheet(element, popup) {
+        Some(false) => Ok(()),
+        Some(true) => Err(SheetRefusal::Blocked),
+        None => Err(SheetRefusal::Unknown),
     }
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -109,10 +115,15 @@ fn ensure_observed_identity(element: &crate::ax::snapshot::RetainedElement) -> a
     Ok(())
 }
 
-fn sheet_refusal() -> ToolResult {
-    let message = SheetBlockedTarget.to_string();
+fn sheet_refusal(reason: &SheetRefusal) -> ToolResult {
+    let code = match reason {
+        SheetRefusal::Blocked => "attached_sheet_blocked",
+        SheetRefusal::Unknown => "sheet_ancestry_unproven",
+    };
+    tracing::warn!(code, "sheet guard refused click");
+    let message = reason.to_string();
     ToolResult::error(&message).with_structured(serde_json::json!({
-        "status": "refused", "refusal": { "code": "stale_element_token", "message": message }
+        "status": "refused", "refusal": { "code": code, "message": message }
     }))
 }
 
@@ -285,12 +296,43 @@ fn menu_appeared(
     }
 }
 
-/// Whether an AXMenu holding at least one item is among `element`'s children
-/// or its siblings. SwiftUI publishes a `Menu`'s open menu in both places;
+/// The non-empty AXMenus found near a pressed control.
+struct NearbyMenus {
+    /// One is among the control's children or siblings: it belongs to it.
+    local: bool,
+    /// Menus found elsewhere in the window, beside the web area. They can
+    /// belong to any control, so only one that was not there before the press
+    /// counts as the press's popup.
+    window: Vec<crate::ax::snapshot::RetainedElement>,
+}
+
+impl NearbyMenus {
+    /// Whether a menu the press opened is present, given the menus seen
+    /// `before` it.
+    fn opened_since(&self, before: &NearbyMenus) -> bool {
+        self.local
+            || self.window.iter().any(|menu| {
+                !before.window.iter().any(|old| unsafe {
+                    core_foundation::base::CFEqual(
+                        menu.as_ptr() as core_foundation::base::CFTypeRef,
+                        old.as_ptr() as core_foundation::base::CFTypeRef,
+                    ) != 0
+                })
+            })
+    }
+}
+
+/// The AXMenus holding at least one item among `element`'s children or
+/// siblings, or in the window beside the web area. SwiftUI publishes a
+/// `Menu`'s open menu among both children and siblings;
 /// AppKit puts it under the popup button or menu bar item. Each read is
 /// capped at `MENU_READ_TIMEOUT` and none starts after `deadline`, so an app
 /// that stops answering cannot hold the caller past it.
-unsafe fn menu_beside(element: AXUIElementRef, deadline: std::time::Instant) -> bool {
+unsafe fn menu_beside(
+    element: AXUIElementRef,
+    window_id: u32,
+    deadline: std::time::Instant,
+) -> NearbyMenus {
     use crate::ax::bindings::AXUIElementSetMessagingTimeout;
     let left = || deadline.saturating_duration_since(std::time::Instant::now());
     // Caps `node`'s next read at what is left of the budget; false, and no
@@ -315,17 +357,61 @@ unsafe fn menu_beside(element: AXUIElementRef, deadline: std::time::Instant) -> 
             }
         }
     }
+    const WINDOW_MENU_BUDGET: usize = 256;
+    let local_count = nodes.len();
+    // WebKit can publish the native menu beside the web area. Search
+    // window containers without walking page content or other windows.
+    if bound(element) {
+        if let Some(window) = copy_element_attr(element, "AXWindow") {
+            if bound(window)
+                && crate::ax::bindings::ax_get_window_id(window) == Some(window_id)
+                && bound(window)
+            {
+                nodes.extend(crate::ax::bindings::copy_children_limited(
+                    window,
+                    WINDOW_MENU_BUDGET,
+                ));
+            }
+            CFRelease(window as CFTypeRef);
+        }
+    }
     // The element is the snapshot's; give it the walker's bound back.
     let _ = AXUIElementSetMessagingTimeout(element, crate::ax::tree::AX_MESSAGING_TIMEOUT_SECONDS);
-    let mut found = false;
-    for node in nodes {
-        if !found
-            && bound(node)
-            && copy_string_attr(node, "AXRole").as_deref() == Some("AXMenu")
+    let mut found = NearbyMenus {
+        local: false,
+        window: Vec::new(),
+    };
+    let mut nodes = std::collections::VecDeque::from(nodes);
+    let mut remaining = WINDOW_MENU_BUDGET.saturating_sub(nodes.len() - local_count);
+    let mut visited = 0;
+    while let Some(node) = nodes.pop_front() {
+        visited += 1;
+        let role = bound(node)
+            .then(|| copy_string_attr(node, "AXRole"))
+            .flatten();
+        if visited > local_count
+            && remaining > 0
+            && matches!(
+                role.as_deref(),
+                Some("AXGroup" | "AXScrollArea" | "AXSplitGroup")
+            )
             && bound(node)
         {
+            let children = crate::ax::bindings::copy_children_limited(node, remaining);
+            remaining -= children.len();
+            nodes.extend(children);
+        }
+        if role.as_deref() == Some("AXMenu") && bound(node) {
             let items = copy_children(node);
-            found = !items.is_empty();
+            if !items.is_empty() {
+                if visited <= local_count {
+                    found.local = true;
+                } else {
+                    found
+                        .window
+                        .push(crate::ax::snapshot::RetainedElement::retain(node as usize));
+                }
+            }
             for item in items {
                 CFRelease(item as CFTypeRef);
             }
@@ -1060,11 +1146,18 @@ impl ClickTool {
             }
 
             let sheet_guard = element_guard.clone();
-            let admitted = spawn_blocking(move || ensure_sheet_target(&sheet_guard).is_ok())
-                .await
-                .unwrap_or(false);
-            if !admitted {
-                return sheet_refusal();
+            let popup = (button_str == "left"
+                && matches!(
+                    crate::input::ax_actions::map_action(&action),
+                    Ok("AXPress" | "AXPick")
+                ))
+            .then_some((pid, wid));
+            if let Err(reason) =
+                spawn_blocking(move || ensure_sheet_target(&sheet_guard, popup))
+                    .await
+                    .unwrap_or(Err(SheetRefusal::Unknown))
+            {
+                return sheet_refusal(&reason);
             }
 
             // Surface 5: button=right on the AX path → AXShowMenu (the same surface
@@ -1184,7 +1277,7 @@ impl ClickTool {
                     // Re-read after any activation: the early read skips a
                     // foreground call into a background app.
                     let ensure_enabled = || {
-                        ensure_sheet_target(&middle_guard)?;
+                        ensure_sheet_target(&middle_guard, None)?;
                         if foreground {
                             crate::input::ax_actions::ensure_ax_action_enabled_after_activation(
                                 middle_guard.as_ptr(),
@@ -1240,8 +1333,8 @@ impl ClickTool {
                 .await;
                 return match result {
                     Ok(Ok(delivery)) => middle_click_result(pid, idx, delivery),
-                    Ok(Err(e)) if e.downcast_ref::<SheetBlockedTarget>().is_some() => {
-                        sheet_refusal()
+                    Ok(Err(e)) if e.is::<SheetRefusal>() => {
+                        sheet_refusal(e.downcast_ref().unwrap_or(&SheetRefusal::Unknown))
                     }
                     Ok(Err(e)) if e.downcast_ref::<ObservedIdentityChanged>().is_some() => {
                         identity_refusal()
@@ -1408,7 +1501,7 @@ impl ClickTool {
                             let mut outcome = None;
                             let has_modifiers = !selection_modifiers.is_empty();
                             let action = || {
-                                ensure_sheet_target(&element_guard)?;
+                                ensure_sheet_target(&element_guard, popup)?;
                                 ensure_observed_identity(&element_guard)?;
                                 outcome = Some(perform_ax_click(
                                     (element_ptr, idx),
@@ -1456,7 +1549,7 @@ impl ClickTool {
                             })?;
                             Ok((outcome, fronted))
                         } else {
-                            ensure_sheet_target(&element_guard)?;
+                            ensure_sheet_target(&element_guard, popup)?;
                             ensure_observed_identity(&element_guard)?;
                             perform_ax_click(
                                 (element_ptr, idx),
@@ -1537,7 +1630,9 @@ impl ClickTool {
                         ax_click_structured(path, selection_verified, suspicion, &changes);
                     ToolResult::text(msg).with_structured(structured)
                 }
-                Ok(Err(e)) if e.downcast_ref::<SheetBlockedTarget>().is_some() => sheet_refusal(),
+                Ok(Err(e)) if e.is::<SheetRefusal>() => {
+                    sheet_refusal(e.downcast_ref().unwrap_or(&SheetRefusal::Unknown))
+                }
                 Ok(Err(e)) if e.downcast_ref::<ObservedIdentityChanged>().is_some() => {
                     identity_refusal()
                 }
@@ -2778,7 +2873,10 @@ fn perform_ax_click(
     // label child or row that does not advertise AXPress. Prefer a bounded,
     // read-back-verified AXSelected write over dispatching a known hollow press
     // or forcing the caller onto a less stable pixel coordinate.
-    if ax_action == "AXPress" && !advertised.iter().any(|action| action == ax_action) {
+    if ax_action == "AXPress"
+        && role != "AXMenuItem"
+        && !advertised.iter().any(|action| action == ax_action)
+    {
         if modifiers.is_empty() {
             if let Some(selected_role) =
                 crate::input::ax_actions::select_nearest_container(element_ptr)
@@ -2968,10 +3066,12 @@ fn perform_ax_click(
         .then(|| unsafe { crate::ax::web_effect::PageProbe::before_press(pid, element) })
         .flatten();
     // A control that already shows a menu gives the wait nothing to see.
-    let menu_wait = wait_for_menu && opens_menu(ax_action, &role) && {
-        let deadline = std::time::Instant::now() + MENU_OPEN_TIMEOUT;
-        unsafe { !menu_beside(element, deadline) }
-    };
+    let menus_before = (wait_for_menu && opens_menu(ax_action, &role))
+        .then(|| {
+            let deadline = std::time::Instant::now() + MENU_OPEN_TIMEOUT;
+            unsafe { menu_beside(element, window_id, deadline) }
+        })
+        .filter(|menus| !menus.local);
     let button = (role == "AXButton"
         && ax_action == "AXPress"
         && advertised.iter().any(|a| a == "AXPress")
@@ -2979,7 +3079,8 @@ fn perform_ax_click(
     .then(|| unsafe { crate::ax::exact_target::button::Probe::before(element, window_id, &title) })
     .flatten();
     // Making the window key, or the menu wait, can let the app open a sheet.
-    unsafe { ensure_sheet_clear(element) }?;
+    let popup = matches!(ax_action, "AXPress" | "AXPick").then_some(window);
+    unsafe { ensure_sheet_clear(element, popup) }?;
     let window_open_before_press =
         !window_closed(crate::windows::describe_window(window_id).as_ref());
     let pressed_at = std::time::Instant::now();
@@ -3051,8 +3152,9 @@ fn perform_ax_click(
                 || !window_closed(crate::windows::describe_window(window_id).as_ref()),
                 || {
                     check_opened_sheet
-                        && unsafe { crate::ax::exact_target::element_blocked_by_sheet(element) }
-                            == Some(true)
+                        && unsafe {
+                            crate::ax::exact_target::element_blocked_by_sheet(element, None)
+                        } == Some(true)
                 },
                 SELECTION_READBACK_TIMEOUT,
                 SELECTION_READBACK_POLL,
@@ -3092,9 +3194,9 @@ fn perform_ax_click(
 
     // The app publishes the menu after the press returns; wait so a snapshot
     // taken right after this call finds its items.
-    let menu_opened = menu_wait.then(|| {
+    let menu_opened = menus_before.as_ref().map(|before| {
         menu_appeared(
-            |deadline| unsafe { menu_beside(element, deadline) },
+            |deadline| unsafe { menu_beside(element, window_id, deadline).opened_since(before) },
             MENU_OPEN_TIMEOUT,
             SELECTION_READBACK_POLL,
         )
@@ -3449,6 +3551,39 @@ fn validate_click_action(action: &str, element_actions: Option<&[String]>) -> an
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sheet_refusals_do_not_diagnose_a_stale_token() {
+        use cua_driver_core::recovery_hint::{recovery_for, Seed};
+        for (reason, code, advice) in [
+            (
+                SheetRefusal::Blocked,
+                "attached_sheet_blocked",
+                "handle the attached sheet",
+            ),
+            (
+                SheetRefusal::Unknown,
+                "sheet_ancestry_unproven",
+                "check for a sheet",
+            ),
+        ] {
+            let refusal = sheet_refusal(&reason).structured_content.unwrap();
+            assert_eq!(refusal["refusal"]["code"], code);
+            let hint = recovery_for(
+                "click",
+                &Seed::default(),
+                true,
+                refusal.as_object().unwrap(),
+            )
+            .unwrap();
+            assert!(hint.hint.contains(advice));
+            assert!(!hint.hint.contains("older read"));
+        }
+        assert_eq!(
+            identity_refusal().structured_content.unwrap()["refusal"]["code"],
+            "stale_element_token"
+        );
+    }
 
     #[test]
     fn middle_click_result_reports_dispatch_without_verifying_focus_or_effect() {
