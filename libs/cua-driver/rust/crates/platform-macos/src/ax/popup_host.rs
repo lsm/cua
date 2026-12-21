@@ -25,7 +25,8 @@ use super::bindings::{
     AXUIElementCopyElementAtPosition, AXUIElementCreateApplication, AXUIElementRef,
     AXUIElementSetMessagingTimeout,
 };
-use crate::windows::WindowBounds;
+use super::snapshot::RetainedElement;
+use crate::windows::{WindowBounds, WindowDescription, MENU_WINDOW_LAYER};
 
 /// Bounded `AXParent` ascent from the hit element.
 const MAX_ANCESTORS: usize = 40;
@@ -67,6 +68,175 @@ fn fits_inside(frame: &[f64; 4], bounds: &WindowBounds) -> bool {
         && y >= bounds.y - EDGE_SLACK
         && x + w <= bounds.x + bounds.width + EDGE_SLACK
         && y + h <= bounds.y + bounds.height + EDGE_SLACK
+}
+
+/// The native menu surface addressed by ID, or the one covering the point
+/// in the addressed host window. Never promote an ordinary floating window.
+fn native_menu_surface(pid: i32, window_id: u32, point: (f64, f64)) -> Option<WindowDescription> {
+    let window = crate::windows::describe_window(window_id)?;
+    menu_surface_at(window, pid, point, || {
+        crate::windows::same_app_surface_over(pid, window_id, point.0, point.1)
+    })
+}
+
+fn menu_surface_at(
+    window: WindowDescription,
+    pid: i32,
+    point: (f64, f64),
+    covering: impl FnOnce() -> Option<WindowDescription>,
+) -> Option<WindowDescription> {
+    if window.pid != pid || !window.is_on_screen {
+        return None;
+    }
+    let surface = match covering() {
+        None if window.layer == MENU_WINDOW_LAYER => window,
+        Some(surface) if window.layer != MENU_WINDOW_LAYER => surface,
+        _ => return None,
+    };
+    (surface.layer == MENU_WINDOW_LAYER
+        && surface.pid == pid
+        && surface.is_on_screen
+        && surface.alpha > 0.0
+        && contains_point(
+            [
+                surface.bounds.x,
+                surface.bounds.y,
+                surface.bounds.width,
+                surface.bounds.height,
+            ],
+            point,
+        ))
+    .then_some(surface)
+}
+
+fn contains_point([x, y, w, h]: [f64; 4], (px, py): (f64, f64)) -> bool {
+    x <= px && px < x + w && y <= py && py < y + h
+}
+
+/// Resolve a native tracking-menu row through live children. Safari can
+/// publish the menu in the host AX tree while omitting its upward links.
+pub(crate) fn native_menu_item(
+    pid: i32,
+    window_id: u32,
+    point: (f64, f64),
+) -> Option<(u32, u32, RetainedElement)> {
+    let surface = native_menu_surface(pid, window_id, point)?;
+    let host = (surface.window_id != window_id).then_some(window_id);
+    let deadline = Instant::now() + PROBE_BUDGET;
+    // SAFETY: all AX references are retained through the reads below.
+    unsafe {
+        let app = retain_owned(AXUIElementCreateApplication(pid))?;
+        let app_ptr = app.as_ptr() as AXUIElementRef;
+        AXUIElementSetMessagingTimeout(app_ptr, AX_TIMEOUT_S);
+        let windows = super::bindings::copy_ax_windows_or_error(app_ptr).ok()?;
+        let mut queue = std::collections::VecDeque::new();
+        for window in windows
+            .into_iter()
+            .filter_map(|window| retain_owned(window))
+        {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let ptr = window.as_ptr() as AXUIElementRef;
+            AXUIElementSetMessagingTimeout(ptr, AX_TIMEOUT_S);
+            let Some(id) = ax_get_window_id(ptr) else {
+                continue;
+            };
+            if host.is_some_and(|host| id != host) || id == surface.window_id {
+                continue;
+            }
+            if !crate::windows::describe_window(id)
+                .is_some_and(|window| window.pid == pid && window.is_on_screen)
+            {
+                continue;
+            }
+            let children = super::bindings::copy_children_checked(ptr).ok()?;
+            let children: Vec<_> = children
+                .into_iter()
+                .filter_map(|child| retain_owned(child))
+                .collect();
+            if children.iter().any(|child| {
+                let ptr = child.as_ptr() as AXUIElementRef;
+                AXUIElementSetMessagingTimeout(ptr, AX_TIMEOUT_S);
+                Instant::now() >= deadline
+                    || matches!(
+                        copy_string_attr(ptr, "AXRole").as_deref(),
+                        None | Some("AXSheet")
+                    )
+            }) {
+                continue;
+            }
+            queue.extend(children.into_iter().map(|child| (id, child, false)));
+        }
+        let mut found = None;
+        const MAX_NODES: usize = 4096;
+        for _ in 0..MAX_NODES {
+            let Some((id, node, in_menu)) = queue.pop_front() else {
+                return found;
+            };
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let ptr = node.as_ptr() as AXUIElementRef;
+            AXUIElementSetMessagingTimeout(ptr, AX_TIMEOUT_S);
+            let is_menu = match copy_string_attr(ptr, "AXRole").as_deref() {
+                Some("AXMenuItem") => {
+                    if in_menu
+                        && element_screen_rect(ptr).is_some_and(|frame| {
+                            fits_inside(&frame, &surface.bounds) && contains_point(frame, point)
+                        })
+                    {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some((surface.window_id, id, node));
+                    }
+                    continue;
+                }
+                Some("AXMenu")
+                    if element_screen_rect(ptr).is_some_and(|frame| {
+                        fits_inside(&frame, &surface.bounds)
+                            && frame[2] * frame[3]
+                                >= MIN_COVER * surface.bounds.width * surface.bounds.height
+                    }) =>
+                {
+                    true
+                }
+                Some("AXMenu" | "AXSheet" | "AXWindow") | None => continue,
+                _ => in_menu,
+            };
+            queue.extend(
+                super::exact_target::children_of(&node, MAX_NODES.saturating_sub(queue.len()))
+                    .into_iter()
+                    .map(|child| (id, child, is_menu)),
+            );
+        }
+        None
+    }
+}
+
+unsafe fn retain_owned(ptr: AXUIElementRef) -> Option<RetainedElement> {
+    if ptr.is_null() {
+        return None;
+    }
+    let element = RetainedElement::retain(ptr as usize);
+    CFRelease(ptr as CFTypeRef);
+    Some(element)
+}
+
+/// Positive evidence for a retained menu item that cannot answer AXParent.
+/// The exact AX object must still be the row published at its live center.
+pub(crate) unsafe fn lists_native_menu_item(pid: i32, host: u32, item: AXUIElementRef) -> bool {
+    if copy_string_attr(item, "AXRole").as_deref() != Some("AXMenuItem") {
+        return false;
+    }
+    let Some([x, y, w, h]) = element_screen_rect(item) else {
+        return false;
+    };
+    native_menu_item(pid, host, (x + w / 2.0, y + h / 2.0)).is_some_and(|(_, id, current)| {
+        id == host
+            && core_foundation::base::CFEqual(item as CFTypeRef, current.as_ptr() as CFTypeRef) != 0
+    })
 }
 
 /// The window id whose tree holds the popup, given the hit element's ancestor
@@ -214,6 +384,43 @@ mod tests {
             width: 240.0,
             height: 400.0,
         }
+    }
+
+    fn surface(window_id: u32, layer: i32) -> WindowDescription {
+        WindowDescription {
+            window_id,
+            pid: 42,
+            app_name: String::new(),
+            title: String::new(),
+            bounds: bounds(),
+            layer,
+            is_on_screen: true,
+            alpha: 1.0,
+        }
+    }
+
+    #[test]
+    fn native_menu_pixel_targets_the_overlay_from_either_window() {
+        let menu = surface(POPUP, MENU_WINDOW_LAYER);
+        let point = (330.0, 240.0);
+        assert_eq!(
+            menu_surface_at(surface(MAIN, 0), 42, point, || Some(menu.clone())),
+            Some(menu.clone()),
+        );
+        assert_eq!(
+            menu_surface_at(menu.clone(), 42, point, || None),
+            Some(menu),
+        );
+    }
+
+    #[test]
+    fn native_menu_pixel_refuses_obscured_foreign_and_outside_points() {
+        let menu = surface(POPUP, MENU_WINDOW_LAYER);
+        let point = (330.0, 240.0);
+        assert!(menu_surface_at(menu.clone(), 42, point, || Some(surface(502, 0))).is_none());
+        assert!(menu_surface_at(menu.clone(), 43, point, || None).is_none());
+        assert!(menu_surface_at(menu, 42, (540.0, 240.0), || None).is_none());
+        assert!(menu_surface_at(surface(MAIN, 0), 42, point, || Some(surface(502, 0))).is_none());
     }
 
     fn element(role: &str, frame: [f64; 4]) -> AncestorFacts {

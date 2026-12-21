@@ -16,7 +16,8 @@ name: "E2E: cua SDK"
 #                  The five PR build jobs run too (no test shards): on main
 #                  they save their compiler caches, which every pull request
 #                  restores (see "Compiler caches" below).
-#   dispatch       any lane set.
+#   dispatch       any lane set. Set live_lanes to run the same cua-sandbox
+#                  and QEMU job used by the scheduled lane.
 #
 # Lume needs a macOS host with nested virtualization, which hosted runners
 # lack: run `tests/e2e/cua-sdk/run.py --lanes lume --langs rust` on a Mac.
@@ -67,6 +68,10 @@ on:
   merge_group:
   workflow_dispatch:
     inputs:
+      live_lanes:
+        description: "Run the cua-sandbox and QEMU live job"
+        type: boolean
+        default: false
       lanes:
         description: "Lanes (comma list: hermetic,container,qemu,cua-sandbox,conformance)"
         default: "hermetic,container"
@@ -385,7 +390,7 @@ jobs:
 
   shard:
     # The nightly runs the build jobs only to save their caches; its suite is `live`.
-    if: ${{ !failure() && !cancelled() && needs.build-sdk.result == 'success' && needs.build-cli.result == 'success' && needs.build-fixtures.result == 'success' && needs.build-rust-tests.result == 'success' && needs.build-images.result == 'success' && ((github.event_name != 'pull_request' || !github.event.pull_request.draft) && github.event_name != 'schedule') && needs.quick.outputs.skip != 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.build-sdk.result == 'success' && needs.build-cli.result == 'success' && needs.build-fixtures.result == 'success' && needs.build-rust-tests.result == 'success' && needs.build-images.result == 'success' && ((github.event_name != 'pull_request' || !github.event.pull_request.draft) && github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && inputs.live_lanes)) && needs.quick.outputs.skip != 'true' }}
     name: tests (shard ${{ matrix.shard }})
     needs: [quick, build-sdk, build-cli, build-fixtures, build-rust-tests, build-images]
     runs-on: ubuntu-24.04
@@ -503,9 +508,9 @@ jobs:
           overwrite: true
 
   live:
-    name: nightly (cua-sandbox, qemu)
+    name: live (cua-sandbox, qemu)
     needs: quick
-    if: ${{ !failure() && !cancelled() && ((github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name == 'schedule')) && needs.quick.outputs.skip != 'true' }}
+    if: ${{ !failure() && !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.live_lanes)) && needs.quick.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:

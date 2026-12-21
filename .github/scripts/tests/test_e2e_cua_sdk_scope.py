@@ -372,7 +372,14 @@ def test_workflow_wiring():
     # The nightly lane is not behind the scope job.
     assert live["needs"] == "quick"  # the quick stage only; not behind the scope job
     assert "github.event_name == 'schedule'" in live["if"] and "needs.changes" not in live["if"]
-    assert set(WORKFLOW[True]) == {"pull_request", "merge_group", "schedule", "workflow_dispatch"}
+    events = WORKFLOW.get("on") or WORKFLOW[True]
+    assert set(events) - {"schedule"} == {"pull_request", "merge_group", "workflow_dispatch"}
+    manual = "github.event_name == 'workflow_dispatch' && inputs.live_lanes"
+    assert manual in live["if"]
+    assert f"!({manual})" in jobs["shard"]["if"]
+    live_input = events["workflow_dispatch"]["inputs"]["live_lanes"]
+    assert live_input["type"] == "boolean" and live_input["default"] is False
+    assert any("--lanes cua-sandbox,qemu" in step.get("run", "") for step in live["steps"])
 
 
 # --- git: the real change list --------------------------------------------------
