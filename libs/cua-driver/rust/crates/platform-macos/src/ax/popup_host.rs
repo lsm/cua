@@ -74,17 +74,21 @@ fn fits_inside(frame: &[f64; 4], bounds: &WindowBounds) -> bool {
 /// in the addressed host window. Never promote an ordinary floating window.
 fn native_menu_surface(pid: i32, window_id: u32, point: (f64, f64)) -> Option<WindowDescription> {
     let window = crate::windows::describe_window(window_id)?;
+    menu_surface_at(window, pid, point, || {
+        crate::windows::same_app_surface_over(pid, window_id, point.0, point.1)
+    })
+}
+
+fn menu_surface_at(
+    window: WindowDescription,
+    pid: i32,
+    point: (f64, f64),
+    covering: impl FnOnce() -> Option<WindowDescription>,
+) -> Option<WindowDescription> {
     if window.pid != pid || !window.is_on_screen {
         return None;
     }
-    let surface = if window.layer == MENU_WINDOW_LAYER {
-        if crate::windows::same_app_surface_over(pid, window_id, point.0, point.1).is_some() {
-            return None;
-        }
-        window
-    } else {
-        crate::windows::same_app_surface_over(pid, window_id, point.0, point.1)?
-    };
+    let surface = covering()?;
     (surface.layer == MENU_WINDOW_LAYER
         && surface.alpha > 0.0
         && contains_point(
@@ -374,6 +378,43 @@ mod tests {
             width: 240.0,
             height: 400.0,
         }
+    }
+
+    fn surface(window_id: u32, layer: i32) -> WindowDescription {
+        WindowDescription {
+            window_id,
+            pid: 42,
+            app_name: String::new(),
+            title: String::new(),
+            bounds: bounds(),
+            layer,
+            is_on_screen: true,
+            alpha: 1.0,
+        }
+    }
+
+    #[test]
+    fn native_menu_pixel_targets_the_overlay_from_either_window() {
+        let menu = surface(POPUP, MENU_WINDOW_LAYER);
+        let point = (330.0, 240.0);
+        assert_eq!(
+            menu_surface_at(surface(MAIN, 0), 42, point, || Some(menu.clone())),
+            Some(menu.clone()),
+        );
+        assert_eq!(
+            menu_surface_at(menu.clone(), 42, point, || None),
+            Some(menu),
+        );
+    }
+
+    #[test]
+    fn native_menu_pixel_refuses_obscured_foreign_and_outside_points() {
+        let menu = surface(POPUP, MENU_WINDOW_LAYER);
+        let point = (330.0, 240.0);
+        assert!(menu_surface_at(menu.clone(), 42, point, || Some(surface(502, 0))).is_none());
+        assert!(menu_surface_at(menu.clone(), 43, point, || None).is_none());
+        assert!(menu_surface_at(menu, 42, (540.0, 240.0), || None).is_none());
+        assert!(menu_surface_at(surface(MAIN, 0), 42, point, || Some(surface(502, 0))).is_none());
     }
 
     fn element(role: &str, frame: [f64; 4]) -> AncestorFacts {
