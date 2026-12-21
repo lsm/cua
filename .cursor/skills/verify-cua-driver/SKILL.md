@@ -112,6 +112,8 @@ It reuses `scripts/ci/linux/run-rust-e2e.sh` through `CUA_E2E_INTERNAL_LANE=veri
 
 ## macOS
 
+For changes to native menu selection, run the [Safari native select journey](journeys/safari-native-select.md).
+
 Follow [the macOS lane](macos-lume.md). It runs the canonical `libs/cua-driver/tests/runners/macos-lume/run-all.sh` in a disposable clone of a granted Lume seed, through `scripts/verify-macos.sh`. Don't run AppKit E2E on a host desktop.
 
 ## Windows: unverified

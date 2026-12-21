@@ -83,6 +83,25 @@ fn ensure_sheet_target(element: &crate::ax::snapshot::RetainedElement) -> anyhow
     unsafe { ensure_sheet_clear(element.as_ptr() as AXUIElementRef) }
 }
 
+// An unknown parent chain can be recovered only for selection: the same
+// live row must be listed in an unblocked host and drawn in its menu overlay.
+unsafe fn ensure_selection_sheet_clear(
+    element: AXUIElementRef,
+    pid: i32,
+    window_id: u32,
+    action: &str,
+) -> anyhow::Result<()> {
+    match crate::ax::exact_target::element_blocked_by_sheet(element) {
+        Some(false) => Ok(()),
+        None if matches!(action, "press" | "pick" | "AXPress" | "AXPick")
+            && crate::ax::popup_host::lists_native_menu_item(pid, window_id, element) =>
+        {
+            Ok(())
+        }
+        _ => Err(SheetBlockedTarget.into()),
+    }
+}
+
 /// # Safety
 /// `element` must be a live AXUIElementRef.
 unsafe fn ensure_sheet_clear(element: AXUIElementRef) -> anyhow::Result<()> {
@@ -1047,10 +1066,22 @@ impl ClickTool {
             }
 
             let sheet_guard = element_guard.clone();
-            let admitted =
-                tokio::task::spawn_blocking(move || ensure_sheet_target(&sheet_guard).is_ok())
-                    .await
-                    .unwrap_or(false);
+            let sheet_action = if button_str == "left" {
+                action.clone()
+            } else {
+                String::new()
+            };
+            let admitted = tokio::task::spawn_blocking(move || unsafe {
+                ensure_selection_sheet_clear(
+                    sheet_guard.as_ptr() as AXUIElementRef,
+                    pid,
+                    wid,
+                    &sheet_action,
+                )
+                .is_ok()
+            })
+            .await
+            .unwrap_or(false);
             if !admitted {
                 return sheet_refusal();
             }
@@ -1394,7 +1425,14 @@ impl ClickTool {
                             let mut outcome = None;
                             let has_modifiers = !selection_modifiers.is_empty();
                             let action = || {
-                                ensure_sheet_target(&element_guard)?;
+                                unsafe {
+                                    ensure_selection_sheet_clear(
+                                        element_ptr as AXUIElementRef,
+                                        pid,
+                                        wid,
+                                        &action_clone,
+                                    )?
+                                };
                                 ensure_observed_identity(&element_guard)?;
                                 outcome = Some(perform_ax_click(
                                     (element_ptr, idx),
@@ -1433,7 +1471,14 @@ impl ClickTool {
                             })?;
                             Ok((outcome, fronted))
                         } else {
-                            ensure_sheet_target(&element_guard)?;
+                            unsafe {
+                                ensure_selection_sheet_clear(
+                                    element_ptr as AXUIElementRef,
+                                    pid,
+                                    wid,
+                                    &action_clone,
+                                )?
+                            };
                             ensure_observed_identity(&element_guard)?;
                             perform_ax_click(
                                 (element_ptr, idx),
@@ -1665,6 +1710,23 @@ impl ClickTool {
                 (cx, cy, cx, cy)
             };
 
+            let native_menu = if let Some(wid) = window_id.filter(|_| {
+                !delivery_mode.is_foreground()
+                    && button_str == "left"
+                    && count == 1
+                    && modifiers.is_empty()
+                    && matches!(action.as_str(), "press" | "pick")
+            }) {
+                tokio::task::spawn_blocking(move || {
+                    crate::ax::popup_host::native_menu_item(pid, wid, (screen_x, screen_y))
+                })
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+
             // ── Exact-target background gate (macOS background input v1) ──
             // A window-addressed background pixel action targets coordinates,
             // which only mean something while the exact window is current and
@@ -1673,8 +1735,10 @@ impl ClickTool {
             // BEFORE the AX hit-test backend and any cursor/dispatch work.
             // delivery_mode:"foreground" stays the explicit last resort.
             let mutation_lease_held = crate::background_mutation::held_by_current_task(pid);
-            let _mutation_lease = if !delivery_mode.is_foreground() && !mutation_lease_held {
-                if let Some(wid) = window_id {
+            let mutation_lease = if !delivery_mode.is_foreground() && !mutation_lease_held {
+                if native_menu.is_some() {
+                    Some(super::acquire_background_mutation(pid).await)
+                } else if let Some(wid) = window_id {
                     match super::gate_background_window_action(
                         pid,
                         wid,
@@ -1726,8 +1790,81 @@ impl ClickTool {
                 (screen_x, screen_y, win_local_x, win_local_y)
             };
 
-            // Pin the overlay above the target window BEFORE animating so
-            // the cursor is already sandwiched correctly while it glides in.
+            if let (Some(wid), Some((overlay, host, item))) = (window_id, native_menu) {
+                let Some(lease) = &mutation_lease else {
+                    return sheet_refusal();
+                };
+                let point = (screen_x, screen_y);
+                if let Err(refusal) = lease
+                    .gate_again(
+                        host,
+                        Some(item.as_ptr()),
+                        cua_driver_core::background_input::BackgroundAction::AxSemantic,
+                    )
+                    .await
+                {
+                    return refusal;
+                }
+                let prior_front = apps::frontmost_pid();
+                let snapshot = WindowChangeDetector::snapshot(prior_front);
+                let result = focus_guard::with_focus_suppressed(
+                    Some(pid),
+                    prior_front,
+                    "click.native_menu",
+                    || async move {
+                        tokio::task::spawn_blocking(move || unsafe {
+                            use crate::ax::popup_host::native_menu_item;
+                            let ptr = item.as_ptr() as AXUIElementRef;
+                            let advertised = copy_action_names(ptr);
+                            let action = crate::ax::actions::wire_name(&advertised, &action)?;
+                            anyhow::ensure!(
+                                advertised.iter().any(|name| name == action),
+                                "The native menu item does not advertise {action}"
+                            );
+                            crate::input::ax_actions::ensure_ax_action_enabled(
+                                item.as_ptr(),
+                                action,
+                            )?;
+                            let same_item = native_menu_item(pid, wid, point).is_some_and(
+                                |(current_overlay, current_host, current)| {
+                                    current_overlay == overlay
+                                        && current_host == host
+                                        && CFEqual(ptr as CFTypeRef, current.as_ptr() as CFTypeRef)
+                                            != 0
+                                },
+                            );
+                            if !same_item
+                                || crate::session::screen_locked()
+                                || crate::ax::exact_target::element_blocked_by_sheet(ptr)
+                                    == Some(true)
+                            {
+                                anyhow::bail!(SheetBlockedTarget);
+                            }
+                            let error = crate::ax::bindings::perform_action(ptr, action);
+                            anyhow::ensure!(
+                                error == kAXErrorSuccess,
+                                "Native menu selection returned AX error {error}"
+                            );
+                            Ok::<_, anyhow::Error>(())
+                        })
+                        .await
+                    },
+                )
+                .await;
+                let changes = super::finish_window_observation(snapshot).await;
+                return match result {
+                    Ok(Ok(())) => ToolResult::text(
+                        "Pressed the native menu item at the requested point via AX.",
+                    )
+                    .with_structured(ax_click_structured("ax", false, None, &changes)),
+                    Ok(Err(error)) if error.is::<SheetBlockedTarget>() => sheet_refusal(),
+                    Ok(Err(error)) => ToolResult::error(error.to_string()),
+                    Err(error) => {
+                        ToolResult::error(format!("Native menu selection failed: {error}"))
+                    }
+                };
+            }
+
             // Both PX deliveries below (AX hit-test and routed events) share
             // this glide, so the cursor shows whichever one lands the click.
             if let Some(wid) = window_id {
@@ -2795,7 +2932,7 @@ fn perform_ax_click(
         unsafe { !menu_beside(element, deadline) }
     };
     // Making the window key, or the menu wait, can let the app open a sheet.
-    unsafe { ensure_sheet_clear(element) }?;
+    unsafe { ensure_selection_sheet_clear(element, pid, window_id, ax_action) }?;
     let window_open_before_press =
         !window_closed(crate::windows::describe_window(window_id).as_ref());
     let pressed_at = std::time::Instant::now();
