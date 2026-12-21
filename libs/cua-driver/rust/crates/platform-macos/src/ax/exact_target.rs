@@ -428,7 +428,7 @@ fn listed_in_window(
     listed_popup(window, item, menu, role_of, children_of, same_ax, visible).is_some()
 }
 
-fn children_of(element: &RetainedElement, max: usize) -> Vec<RetainedElement> {
+pub(super) fn children_of(element: &RetainedElement, max: usize) -> Vec<RetainedElement> {
     // SAFETY: as in parent_of; copy_children_limited returns +1 references.
     unsafe {
         copy_children_limited(element.as_ptr() as AXUIElementRef, max)
@@ -936,7 +936,8 @@ pub fn gather_background_facts(
                 // names none; the target window still lists it.
                 let in_listed_menu = window.is_none()
                     && !in_menu_bar
-                    && in_menu_listed_by_window(app, pid, window_id, element);
+                    && (in_menu_listed_by_window(app, pid, window_id, element)
+                        || super::popup_host::lists_native_menu_item(pid, window_id, element));
                 element_ancestry(window, in_menu_bar, in_listed_menu, window_id)
             });
             let focused_window_id = copy_element_attr(app, "AXFocusedWindow").and_then(|window| {

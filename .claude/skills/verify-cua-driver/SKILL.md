@@ -83,3 +83,5 @@ runner's evidence and require its owned-process cleanup check to pass.
 Report the tested SHA, platform, cells, outcome and evidence location. Identify skipped
 or inconclusive coverage. Update the canonical procedure when a shared runner step
 changes so both skill entry points use the same commands.
+
+For Safari select rows, follow the [Safari native select journey](../../../.cursor/skills/verify-cua-driver/journeys/safari-native-select.md).
