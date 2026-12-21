@@ -88,8 +88,14 @@ fn menu_surface_at(
     if window.pid != pid || !window.is_on_screen {
         return None;
     }
-    let surface = covering()?;
+    let surface = match covering() {
+        None if window.layer == MENU_WINDOW_LAYER => window,
+        Some(surface) if window.layer != MENU_WINDOW_LAYER => surface,
+        _ => return None,
+    };
     (surface.layer == MENU_WINDOW_LAYER
+        && surface.pid == pid
+        && surface.is_on_screen
         && surface.alpha > 0.0
         && contains_point(
             [
