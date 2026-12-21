@@ -14,8 +14,8 @@ visible, and keep the window and menu overlay IDs distinct.
 | Route | Input | Required result |
 | --- | --- | --- |
 | AX | Snapshot the Safari window again, then background `click` with `action: "pick"` and the Banana menu item's fresh token. | Menu closes and the closed control reports Banana. |
-| Host pixels | Reopen the menu, take a fresh screenshot of the Safari window and background `click` on the visible Cherry row in that image. | Menu closes and the closed control reports Cherry. |
-| Overlay pixels | Reopen the menu, take a fresh screenshot of the menu overlay and background `click` on the Apple row using that image's window ID and coordinates. | Menu closes and the closed control reports Apple. |
+| Host pixels | Reopen the menu, take a fresh screenshot of the Safari window and background `click` on the visible Cherry row in that image. Omit `action` to exercise the default. | Menu closes and the closed control reports Cherry. |
+| Overlay pixels | Reopen the menu, take a fresh screenshot of the menu overlay and background `click` on the Apple row using that image's window ID and coordinates. Omit `action`. | Menu closes and the closed control reports Apple. |
 
 After every input, capture the tool response and independently read the closed
 control via `get_window_state`. Fail the case if the driver refuses, if the menu

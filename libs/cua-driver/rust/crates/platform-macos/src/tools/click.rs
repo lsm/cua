@@ -1854,7 +1854,7 @@ impl ClickTool {
                 let changes = super::finish_window_observation(snapshot).await;
                 return match result {
                     Ok(Ok(())) => ToolResult::text(
-                        "Pressed the native menu item at the requested point via AX.",
+                        "Sent the AX action to the native menu item at the requested point. Re-read the control to confirm its selection.",
                     )
                     .with_structured(ax_click_structured("ax", false, None, &changes)),
                     Ok(Err(error)) if error.is::<SheetBlockedTarget>() => sheet_refusal(),
