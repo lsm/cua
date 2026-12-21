@@ -95,6 +95,14 @@ unsafe fn ensure_sheet_clear(
     match crate::ax::exact_target::element_blocked_by_sheet(element, popup) {
         Some(false) => Ok(()),
         Some(true) => Err(SheetRefusal::Blocked),
+        // An unreadable chain needs the same live row in a sheet-free host
+        // and a matching native menu overlay.
+        None if popup.is_some_and(|(pid, wid)| {
+            crate::ax::popup_host::lists_native_menu_item(pid, wid, element)
+        }) =>
+        {
+            Ok(())
+        }
         None => Err(SheetRefusal::Unknown),
     }
 }
@@ -1783,6 +1791,23 @@ impl ClickTool {
                 (cx, cy, cx, cy)
             };
 
+            let native_menu = if let Some(wid) = window_id.filter(|_| {
+                !delivery_mode.is_foreground()
+                    && button_str == "left"
+                    && count == 1
+                    && modifiers.is_empty()
+                    && matches!(action.as_str(), "press" | "pick")
+            }) {
+                tokio::task::spawn_blocking(move || {
+                    crate::ax::popup_host::native_menu_item(pid, wid, (screen_x, screen_y))
+                })
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+
             // ── Exact-target background gate (macOS background input v1) ──
             // A window-addressed background pixel action targets coordinates,
             // which only mean something while the exact window is current and
@@ -1791,8 +1816,10 @@ impl ClickTool {
             // BEFORE the AX hit-test backend and any cursor/dispatch work.
             // delivery_mode:"foreground" stays the explicit last resort.
             let mutation_lease_held = crate::background_mutation::held_by_current_task(pid);
-            let _mutation_lease = if !delivery_mode.is_foreground() && !mutation_lease_held {
-                if let Some(wid) = window_id {
+            let mutation_lease = if !delivery_mode.is_foreground() && !mutation_lease_held {
+                if native_menu.is_some() {
+                    Some(super::acquire_background_mutation(pid).await)
+                } else if let Some(wid) = window_id {
                     match super::gate_background_window_action(
                         pid,
                         wid,
@@ -1844,8 +1871,89 @@ impl ClickTool {
                 (screen_x, screen_y, win_local_x, win_local_y)
             };
 
-            // Pin the overlay above the target window BEFORE animating so
-            // the cursor is already sandwiched correctly while it glides in.
+            if let (Some(wid), Some((overlay, host, item))) = (window_id, native_menu) {
+                let requested_action = args.opt_str("action");
+                let Some(lease) = &mutation_lease else {
+                    return sheet_refusal(&SheetRefusal::Unknown);
+                };
+                let point = (screen_x, screen_y);
+                if let Err(refusal) = lease
+                    .gate_again(
+                        host,
+                        Some(item.as_ptr()),
+                        cua_driver_core::background_input::BackgroundAction::AxSemantic,
+                    )
+                    .await
+                {
+                    return refusal;
+                }
+                let prior_front = apps::frontmost_pid();
+                let snapshot = WindowChangeDetector::snapshot(prior_front);
+                let result = focus_guard::with_focus_suppressed(
+                    Some(pid),
+                    prior_front,
+                    "click.native_menu",
+                    || async move {
+                        tokio::task::spawn_blocking(move || unsafe {
+                            use crate::ax::popup_host::native_menu_item;
+                            let ptr = item.as_ptr() as AXUIElementRef;
+                            let advertised = copy_action_names(ptr);
+                            let action =
+                                native_menu_click_action(&advertised, requested_action.as_deref())?;
+                            anyhow::ensure!(
+                                advertised.iter().any(|name| name == action),
+                                "The native menu item does not advertise {action}"
+                            );
+                            crate::input::ax_actions::ensure_ax_action_enabled(
+                                item.as_ptr(),
+                                action,
+                            )?;
+                            let same_item = native_menu_item(pid, wid, point).is_some_and(
+                                |(current_overlay, current_host, current)| {
+                                    current_overlay == overlay
+                                        && current_host == host
+                                        && CFEqual(ptr as CFTypeRef, current.as_ptr() as CFTypeRef)
+                                            != 0
+                                },
+                            );
+                            if !same_item || crate::session::screen_locked() {
+                                return Err(SheetRefusal::Unknown.into());
+                            }
+                            // The live row match already checked the host for sheets.
+                            if crate::ax::exact_target::element_blocked_by_sheet(
+                                ptr,
+                                Some((pid, host)),
+                            ) == Some(true)
+                            {
+                                return Err(SheetRefusal::Blocked.into());
+                            }
+                            let error = crate::ax::bindings::perform_action(ptr, action);
+                            anyhow::ensure!(
+                                error == kAXErrorSuccess,
+                                "Native menu selection returned AX error {error}"
+                            );
+                            Ok::<_, anyhow::Error>(())
+                        })
+                        .await
+                    },
+                )
+                .await;
+                let changes = super::finish_window_observation(snapshot).await;
+                return match result {
+                    Ok(Ok(())) => ToolResult::text(
+                        "Sent the AX action to the native menu item at the requested point. Re-read the control to confirm its selection.",
+                    )
+                    .with_structured(ax_click_structured("ax", false, None, &changes)),
+                    Ok(Err(error)) if error.is::<SheetRefusal>() => {
+                        sheet_refusal(error.downcast_ref().unwrap_or(&SheetRefusal::Unknown))
+                    }
+                    Ok(Err(error)) => ToolResult::error(error.to_string()),
+                    Err(error) => {
+                        ToolResult::error(format!("Native menu selection failed: {error}"))
+                    }
+                };
+            }
+
             // Both PX deliveries below (AX hit-test and routed events) share
             // this glide, so the cursor shows whichever one lands the click.
             if let Some(wid) = window_id {
@@ -2581,6 +2689,20 @@ impl AxClickOutcome {
 /// window nothing is key, so the press flips the control but the document
 /// does not change. Browsers and Electron shells run page content in their own
 /// process and take no part in this.
+fn native_menu_click_action<'a>(
+    advertised: &'a [String],
+    requested_action: Option<&str>,
+) -> anyhow::Result<&'a str> {
+    // Safari accepts AXPress on a native menu row without selecting it.
+    // A default pixel click should choose the row when it advertises AXPick.
+    let default = if advertised.iter().any(|action| action == "AXPick") {
+        "pick"
+    } else {
+        "press"
+    };
+    crate::ax::actions::wire_name(advertised, requested_action.unwrap_or(default))
+}
+
 fn press_needs_key_window(action: &str, front_pid: Option<i32>, pid: i32, native: bool) -> bool {
     action == "AXPress" && native && front_pid != Some(pid)
 }
@@ -3582,6 +3704,21 @@ mod tests {
         assert_eq!(
             identity_refusal().structured_content.unwrap()["refusal"]["code"],
             "stale_element_token"
+        );
+    }
+
+    #[test]
+    fn default_native_menu_click_picks_when_supported() {
+        let press = ["AXPress".to_owned()];
+        let pick_and_press = ["AXPress".to_owned(), "AXPick".to_owned()];
+        assert_eq!(
+            native_menu_click_action(&pick_and_press, None).unwrap(),
+            "AXPick"
+        );
+        assert_eq!(native_menu_click_action(&press, None).unwrap(), "AXPress");
+        assert_eq!(
+            native_menu_click_action(&pick_and_press, Some("press")).unwrap(),
+            "AXPress"
         );
     }
 

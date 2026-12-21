@@ -1356,7 +1356,7 @@ pub fn resolve_main_window_id(pid: i32) -> anyhow::Result<u32> {
 }
 
 /// kCGPopUpMenuWindowLevel: the WindowServer layer of an open menu's window.
-const MENU_WINDOW_LAYER: i32 = 101;
+pub(crate) const MENU_WINDOW_LAYER: i32 = 101;
 
 /// The ids of the menu windows `pid` has on screen; `None` when
 /// WindowServer's window list could not be read (unknown, never "no menu").
