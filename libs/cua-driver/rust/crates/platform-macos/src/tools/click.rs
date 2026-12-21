@@ -1791,6 +1791,7 @@ impl ClickTool {
             };
 
             if let (Some(wid), Some((overlay, host, item))) = (window_id, native_menu) {
+                let requested_action = args.opt_str("action");
                 let Some(lease) = &mutation_lease else {
                     return sheet_refusal();
                 };
@@ -1816,7 +1817,8 @@ impl ClickTool {
                             use crate::ax::popup_host::native_menu_item;
                             let ptr = item.as_ptr() as AXUIElementRef;
                             let advertised = copy_action_names(ptr);
-                            let action = crate::ax::actions::wire_name(&advertised, &action)?;
+                            let action =
+                                native_menu_click_action(&advertised, requested_action.as_deref())?;
                             anyhow::ensure!(
                                 advertised.iter().any(|name| name == action),
                                 "The native menu item does not advertise {action}"
@@ -2445,6 +2447,20 @@ impl AxClickOutcome {
 /// window nothing is key, so the press flips the control but the document
 /// does not change. Browsers and Electron shells run page content in their own
 /// process and take no part in this.
+fn native_menu_click_action<'a>(
+    advertised: &'a [String],
+    requested_action: Option<&str>,
+) -> anyhow::Result<&'a str> {
+    // Safari accepts AXPress on a native menu row without selecting it.
+    // A default pixel click should choose the row when it advertises AXPick.
+    let default = if advertised.iter().any(|action| action == "AXPick") {
+        "pick"
+    } else {
+        "press"
+    };
+    crate::ax::actions::wire_name(advertised, requested_action.unwrap_or(default))
+}
+
 fn press_needs_key_window(action: &str, front_pid: Option<i32>, pid: i32, native: bool) -> bool {
     action == "AXPress" && native && front_pid != Some(pid)
 }
@@ -3397,6 +3413,21 @@ fn validate_click_action(action: &str, element_actions: Option<&[String]>) -> an
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_native_menu_click_picks_when_supported() {
+        let press = ["AXPress".to_owned()];
+        let pick_and_press = ["AXPress".to_owned(), "AXPick".to_owned()];
+        assert_eq!(
+            native_menu_click_action(&pick_and_press, None).unwrap(),
+            "AXPick"
+        );
+        assert_eq!(native_menu_click_action(&press, None).unwrap(), "AXPress");
+        assert_eq!(
+            native_menu_click_action(&pick_and_press, Some("press")).unwrap(),
+            "AXPress"
+        );
+    }
 
     #[test]
     fn middle_click_result_reports_dispatch_without_verifying_focus_or_effect() {

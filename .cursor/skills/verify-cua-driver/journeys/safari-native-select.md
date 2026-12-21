@@ -8,8 +8,10 @@ data:text/html,%3Clabel%3EFruit%20%3Cselect%3E%3Coption%3EApple%3C/option%3E%3Co
 ```
 
 Snapshot the Safari window. Confirm that the popup button reports Apple.
-Open it with its fresh element token. After each open, check that the menu is
-visible, and keep the window and menu overlay IDs distinct.
+Open it with its fresh element token or a foreground click on the popup button
+in the fixture screenshot. After each open, check that the menu is visible, and
+keep the window and menu overlay IDs distinct. Run all three selection actions
+in background delivery mode.
 
 | Route | Input | Required result |
 | --- | --- | --- |
