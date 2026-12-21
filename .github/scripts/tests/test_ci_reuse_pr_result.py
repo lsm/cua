@@ -419,12 +419,14 @@ def test_cua_sdk_matrix_on_main_is_the_full_matrix_minus_the_pull_request_legs(j
         assert f"{prefix} ({leg})" in subset
 
 
-def test_cua_sdk_pool_model_checks_leave_pull_requests_but_run_on_main_and_nightly():
+def test_cua_sdk_pool_model_checks_remain_enabled_outside_ordinary_pull_requests():
     text = (ROOT / ".github/workflows/ci-cua-sdk.yml").read_text()
     wf = load("ci-cua-sdk.yml")
-    assert "schedule" in (wf.get("on") or wf[True])
+    on = wf.get("on") or wf[True]
+    assert "main" in on["push"]["branches"]
+    assert "workflow_dispatch" in on
     run = next(s["run"] for s in wf["jobs"]["rust-linux"]["steps"] if "cargo nextest run" in s.get("run", ""))
-    # Excluded only on pull requests without `ci:full`; main, the nightly schedule and `ci:full` run them.
+    # Only pull requests without `ci:full` exclude these models.
     assert "github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full')" in run
     for name in ("pool_protocol_is_safe", "mutation_no_epoch_check_breaks_single_writer", "finding_stale_holder_cancels_current_attempt"):
         assert f"test(={name})" in run

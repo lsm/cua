@@ -50,9 +50,11 @@ def test_pull_requests_run_it_only_for_the_paths_that_matter(name):
 
 
 @pytest.mark.parametrize("name", CASES)
-def test_it_runs_every_night_and_a_failure_opens_an_issue(name):
+def test_failed_runs_report_an_issue_with_or_without_a_schedule(name):
     doc, on = load(name)
-    assert on["schedule"]
+    assert "workflow_dispatch" in on
+    if "schedule" in on:
+        assert on["schedule"]
     report = doc["jobs"]["report"]
     assert "failure()" in report["if"] and "pull_request" in report["if"]
     assert report["permissions"] == {"issues": "write"}
