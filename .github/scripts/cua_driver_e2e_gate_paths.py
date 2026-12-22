@@ -25,8 +25,9 @@ GATED_PATTERNS = (
     r"libs/cua-driver/(tests/fixtures|contract)/",
     # The gate itself.
     r"scripts/ci/(lib/|linux/run-|macos/|windows/run-|run-rust-standalone)",
-    r"\.github/scripts/cua_driver_e2e_gate_paths\.py$",
-    r"\.github/workflows/(e2e-rust-(linux|windows|macos|standalone-browsers)|e2e-cua-driver-release-gate)\.yml$",
+    r"scripts/ci/(linux/build-standalone-browser-e2e\.sh|windows/build-standalone-browser-e2e\.ps1)$",
+    r"\.github/scripts/cua_driver_(certification|e2e_gate_paths|release_pr_skip)\.py$",
+    r"\.github/workflows/(e2e-rust-(linux|windows|macos|standalone-browsers|standalone-browser-build)|e2e-cua-driver-release-gate)\.yml$",
 )
 _COMPILED = [re.compile(p) for p in GATED_PATTERNS]
 
