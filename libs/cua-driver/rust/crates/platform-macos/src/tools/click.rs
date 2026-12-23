@@ -1160,10 +1160,9 @@ impl ClickTool {
                     Ok("AXPress" | "AXPick")
                 ))
             .then_some((pid, wid));
-            if let Err(reason) =
-                spawn_blocking(move || ensure_sheet_target(&sheet_guard, popup))
-                    .await
-                    .unwrap_or(Err(SheetRefusal::Unknown))
+            if let Err(reason) = spawn_blocking(move || ensure_sheet_target(&sheet_guard, popup))
+                .await
+                .unwrap_or(Err(SheetRefusal::Unknown))
             {
                 return sheet_refusal(&reason);
             }
@@ -2689,6 +2688,10 @@ impl AxClickOutcome {
 /// window nothing is key, so the press flips the control but the document
 /// does not change. Browsers and Electron shells run page content in their own
 /// process and take no part in this.
+fn press_needs_key_window(action: &str, front_pid: Option<i32>, pid: i32, native: bool) -> bool {
+    action == "AXPress" && native && front_pid != Some(pid)
+}
+
 fn native_menu_click_action<'a>(
     advertised: &'a [String],
     requested_action: Option<&str>,
@@ -2701,10 +2704,6 @@ fn native_menu_click_action<'a>(
         "press"
     };
     crate::ax::actions::wire_name(advertised, requested_action.unwrap_or(default))
-}
-
-fn press_needs_key_window(action: &str, front_pid: Option<i32>, pid: i32, native: bool) -> bool {
-    action == "AXPress" && native && front_pid != Some(pid)
 }
 
 /// Make the target window AppKit-key without raising it, activating the app
