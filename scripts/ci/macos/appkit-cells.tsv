@@ -1,4 +1,5 @@
 macos-appkit-ax-tree-ax-not-applicable	harness_appkit_smoke
+macos-appkit-snapshot-locate-ax-not-applicable	harness_appkit_locates_a_snapshot_element_after_an_insertion
 macos-appkit-launching-app-snapshot-ax-not-applicable	harness_appkit_first_snapshot_waits_for_a_launching_app
 macos-appkit-query-projection-ax-not-applicable	harness_appkit_query_projects_structured_elements
 macos-appkit-stale-element-token-ax-not-applicable	harness_appkit_stale_element_token_fails_closed
@@ -20,6 +21,7 @@ macos-appkit-type-text-ax-background	harness_appkit_type_text_background
 macos-appkit-click-text-focus-ax-background	harness_appkit_click_on_a_text_role_focuses_it
 macos-appkit-scroll-ax-foreground	harness_appkit_scroll_foreground
 macos-appkit-scroll-ax-background	harness_appkit_scroll_background
+macos-appkit-button-effects-ax-background	harness_appkit_button_effects
 macos-appkit-left-click-ax-background	harness_appkit_counter
 macos-appkit-left-click-px-background	harness_appkit_counter_px_background
 macos-appkit-toggle-press-error-ax-background	harness_appkit_erroring_toggle_press_counts_only_when_its_value_moved

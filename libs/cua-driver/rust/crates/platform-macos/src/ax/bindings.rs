@@ -193,19 +193,30 @@ pub unsafe fn is_attribute_settable(element: AXUIElementRef, attr_name: &str) ->
 ///
 /// `element` must be a valid, live `AXUIElementRef` for the duration of the call.
 pub unsafe fn copy_string_attr(element: AXUIElementRef, attr_name: &str) -> Option<String> {
+    copy_string_attr_checked(element, attr_name).ok()
+}
+
+pub(super) unsafe fn copy_string_attr_checked(
+    element: AXUIElementRef,
+    attr_name: &str,
+) -> Result<String, AXError> {
     let attr = CFStr::new(attr_name);
     let mut value: CFTypeRef = std::ptr::null();
     let err = AXUIElementCopyAttributeValue(element, attr.as_concrete_TypeRef(), &mut value);
     if err != kAXErrorSuccess || value.is_null() {
-        return None;
+        return Err(if err == kAXErrorSuccess {
+            kAXErrorFailure
+        } else {
+            err
+        });
     }
     let cf_string_type_id = CFStr::type_id();
     if core_foundation::base::CFGetTypeID(value) != cf_string_type_id {
         CFRelease(value);
-        return None;
+        return Err(kAXErrorFailure);
     }
     let s = CFStr::wrap_under_create_rule(value as _);
-    Some(s.to_string())
+    Ok(s.to_string())
 }
 
 /// Copy the `AXURL` attribute (a `CFURL`) as its absolute URL string.
@@ -648,13 +659,23 @@ fn raise_focused_window_of_pid_here(pid: i32, proceed: &dyn Fn() -> bool) -> boo
 ///
 /// When `pid` is this process, the raise runs on the AppKit main queue.
 pub fn raise_exact_window_of_pid(pid: i32, window_id: u32) -> bool {
+    raise_exact_window(pid, window_id, false)
+}
+
+/// Raise an exact window for persistent foreground activation, even when
+/// AXWindows omits the target on another Space.
+pub(crate) fn raise_exact_window_across_spaces(pid: i32, window_id: u32) -> bool {
+    raise_exact_window(pid, window_id, true)
+}
+
+fn raise_exact_window(pid: i32, window_id: u32, allow_off_space: bool) -> bool {
     super::main_thread::run_ax_mutation(pid, OWN_WINDOW_RAISE_TIMEOUT, move || {
-        raise_exact_window_of_pid_here(pid, window_id)
+        raise_exact_window_of_pid_here(pid, window_id, allow_off_space)
     })
     .unwrap_or(false)
 }
 
-fn raise_exact_window_of_pid_here(pid: i32, window_id: u32) -> bool {
+fn raise_exact_window_of_pid_here(pid: i32, window_id: u32, allow_off_space: bool) -> bool {
     unsafe {
         let app = AXUIElementCreateApplication(pid);
         if app.is_null() {
@@ -669,15 +690,33 @@ fn raise_exact_window_of_pid_here(pid: i32, window_id: u32) -> bool {
             }
         }
         CFRelease(app as CFTypeRef);
-        let Some(target) = target else {
-            return false;
-        };
-        let raised = perform_action(target, "AXRaise") == kAXErrorSuccess;
-        let main = set_bool_attr_true(target, "AXMain") == kAXErrorSuccess;
-        let focused = set_bool_attr_true(target, "AXFocused") == kAXErrorSuccess;
-        CFRelease(target as CFTypeRef);
-        raised || main || focused
+        request_window_raise(
+            target,
+            allow_off_space,
+            || copy_unlisted_space_window(false, pid, window_id),
+            |target| {
+                let raised = perform_action(target, "AXRaise") == kAXErrorSuccess;
+                let main = set_bool_attr_true(target, "AXMain") == kAXErrorSuccess;
+                let focused = set_bool_attr_true(target, "AXFocused") == kAXErrorSuccess;
+                CFRelease(target as CFTypeRef);
+                raised || main || focused
+            },
+        )
     }
+}
+
+fn request_window_raise<T>(
+    listed: Option<T>,
+    allow_off_space: bool,
+    resolve_unlisted: impl FnOnce() -> Option<T>,
+    raise: impl FnOnce(T) -> bool,
+) -> bool {
+    let target = if allow_off_space {
+        listed.or_else(resolve_unlisted)
+    } else {
+        listed
+    };
+    target.is_some_and(raise)
 }
 
 /// The CGWindowID of the window that holds `pid`'s focused UI element
@@ -836,17 +875,28 @@ pub unsafe fn copy_element_attr(
     element: AXUIElementRef,
     attr_name: &str,
 ) -> Option<AXUIElementRef> {
+    copy_element_attr_checked(element, attr_name).ok()
+}
+
+pub(super) unsafe fn copy_element_attr_checked(
+    element: AXUIElementRef,
+    attr_name: &str,
+) -> Result<AXUIElementRef, AXError> {
     let attr = CFStr::new(attr_name);
     let mut value: CFTypeRef = std::ptr::null();
     let err = AXUIElementCopyAttributeValue(element, attr.as_concrete_TypeRef(), &mut value);
     if err != kAXErrorSuccess || value.is_null() {
-        return None;
+        return Err(if err == kAXErrorSuccess {
+            kAXErrorFailure
+        } else {
+            err
+        });
     }
     if core_foundation::base::CFGetTypeID(value) != AXUIElementGetTypeID() {
         CFRelease(value);
-        return None;
+        return Err(kAXErrorFailure);
     }
-    Some(value as AXUIElementRef)
+    Ok(value as AXUIElementRef)
 }
 
 /// Whether `element` answers a read of `attr_name` with no value or as
@@ -1376,8 +1426,17 @@ pub unsafe fn copy_ax_windows_including_or_error(
     let listed = windows
         .iter()
         .any(|&window| ax_get_window_id(window) == Some(window_id));
+    windows.extend(copy_unlisted_space_window(listed, pid, window_id));
+    (windows, error)
+}
+
+unsafe fn copy_unlisted_space_window(
+    listed: bool,
+    pid: i32,
+    window_id: u32,
+) -> Option<AXUIElementRef> {
     let deadline = std::time::Instant::now() + REMOTE_TOKEN_PROBE_DEADLINE;
-    windows.extend(find_unlisted_window(
+    find_unlisted_window(
         listed,
         || copy_app_window_by_attribute(pid, window_id, deadline),
         || {
@@ -1386,8 +1445,7 @@ pub unsafe fn copy_ax_windows_including_or_error(
             })
         },
         || copy_ax_window_by_remote_token(pid, window_id, deadline),
-    ));
-    (windows, error)
+    )
 }
 
 /// Every `AXWindow` of `pid`'s application: `AXWindows` ∪ `AXChildren` ∪
@@ -1806,6 +1864,40 @@ mod tests {
         );
         assert_eq!(none, None);
         assert_eq!(*released.borrow(), [1, 2]);
+    }
+
+    #[test]
+    fn exact_window_raise_can_follow_a_sibling_to_another_space() {
+        let app_windows = [(21, 1), (37, 2)];
+        for (target_id, allow_off_space, expected) in [
+            (21, true, (true, 1, false)),
+            (37, false, (false, 1, false)),
+            (37, true, (true, 2, true)),
+        ] {
+            let mut active_space = 1;
+            let mut looked_up_off_space = false;
+            let listed = app_windows
+                .into_iter()
+                .find(|&(id, space)| id == target_id && space == active_space);
+            let raised = request_window_raise(
+                listed,
+                allow_off_space,
+                || {
+                    looked_up_off_space = true;
+                    app_windows.into_iter().find(|&(id, _)| id == target_id)
+                },
+                |(id, space)| {
+                    assert_eq!(id, target_id);
+                    active_space = space;
+                    true
+                },
+            );
+            assert_eq!(
+                (raised, active_space, looked_up_off_space),
+                expected,
+                "window {target_id}, persistent activation: {allow_off_space}"
+            );
+        }
     }
 
     /// Window 70 is a child of window 7; 71 is a child of 70.

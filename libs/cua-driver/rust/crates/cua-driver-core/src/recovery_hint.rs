@@ -299,6 +299,18 @@ static RULES: &[Rule] = &[
             .call(c.read_window())
         },
     },
+    Rule {
+        codes: &["attached_sheet_blocked"],
+        build: |c| {
+            RecoveryHint::new("Read the window and handle the attached sheet before acting on the blocked control.").call(c.read_window())
+        },
+    },
+    Rule {
+        codes: &["sheet_ancestry_unproven"],
+        build: |c| {
+            RecoveryHint::new("Read the window to check for a sheet or a dismissed menu. Retry only when the intended control is visible.").call(c.read_window())
+        },
+    },
     // Tokens, snapshots and geometry that went stale.
     Rule {
         codes: &["stale_element_token"],

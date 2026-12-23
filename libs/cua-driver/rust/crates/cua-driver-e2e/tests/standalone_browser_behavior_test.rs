@@ -4356,6 +4356,43 @@ fn run_frame_roundtrip(spec: &BrowserSpec) {
             );
             wait_for_value(&child_server, "txt-input", "oopif-route");
 
+            #[cfg(target_os = "macos")]
+            {
+                let origin = |url: &str| url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+                let native = fixture.driver.call(
+                    "get_window_state",
+                    serde_json::json!({
+                        "pid": fixture.pid as i64,
+                        "window_id": fixture.window_id,
+                        "tree_format": "elements",
+                    }),
+                );
+                assert!(!native.is_error(), "native state failed: {}", native.raw);
+                let pages: HashSet<(&str, &str)> = native.structured()["elements"]
+                    .as_array()
+                    .expect("elements")
+                    .iter()
+                    .filter_map(|element| {
+                        Some((
+                            element["web_origin"].as_str()?,
+                            element["web_path"].as_str().unwrap_or(""),
+                        ))
+                    })
+                    .collect();
+                for url in [fixture.server.page_url(), child_url.as_str()] {
+                    let expected = origin(url);
+                    let path = url[expected.len()..]
+                        .split(['?', '#'])
+                        .next()
+                        .filter(|path| !path.is_empty())
+                        .unwrap_or("/");
+                    assert!(
+                        pages.contains(&(expected.as_str(), path)),
+                        "no element carries web_origin {expected} and web_path {path}: {pages:?}"
+                    );
+                }
+            }
+
             Observation::delivered(vec![OracleKind::FixtureState], Evidence::default())
         })
     });

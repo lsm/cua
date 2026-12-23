@@ -111,6 +111,15 @@ pub struct AXNode {
     /// This trust marker is independent of actionable ancestry because
     /// AXWebArea is commonly non-actionable and therefore has no element index.
     pub in_web_content: bool,
+    /// The origin of the innermost web area holding this node, from that
+    /// area's `AXURL`. A web area whose URL has no origin sets `None` for its
+    /// subtree, so a frame never takes its parent's origin.
+    pub web_origin: Option<String>,
+    /// The path of that web area's HTTP(S) document URL, without its query
+    /// or fragment.
+    pub web_path: Option<String>,
+    /// Walk-local ids of scrollable ancestors, with the outermost first.
+    pub scroll_path: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -239,6 +248,9 @@ pub(crate) fn shown_placeholder(node: &AXNode) -> Option<&str> {
 }
 
 pub struct TreeWalkResult {
+    /// The origin of each web area the walk read, in walk order, empty for an
+    /// area without one. An area is listed even when it keeps no row.
+    pub web_areas: Vec<String>,
     pub tree_markdown: String,
     pub nodes: Vec<AXNode>,
     /// True when the walk was cut short by its node or time budget.
@@ -379,6 +391,7 @@ fn walk_tree_with_web_content(
     let mut lines: Vec<(usize, String)> = Vec::new(); // (depth, line)
     let mut index_counter = 0usize;
     let mut depth_truncated = false;
+    let mut web_areas = Vec::new();
     let mut window_scope: Option<WindowScope> = None;
     let mut ax_enumeration: Option<AXEnumerationSummary> = None;
 
@@ -386,6 +399,7 @@ fn walk_tree_with_web_content(
         let app_elem = AXUIElementCreateApplication(pid);
         if app_elem.is_null() {
             return TreeWalkResult {
+                web_areas: Vec::new(),
                 tree_markdown: String::new(),
                 nodes,
                 truncated: false,
@@ -414,6 +428,7 @@ fn walk_tree_with_web_content(
                 if let Some(scope) = scope_from_owner(&owner) {
                     CFRelease(app_elem as CFTypeRef);
                     return TreeWalkResult {
+                        web_areas: Vec::new(),
                         tree_markdown: String::new(),
                         nodes,
                         truncated: false,
@@ -464,6 +479,7 @@ fn walk_tree_with_web_content(
                     budget.stop_for_app_unresponsive();
                     let walk = budget.outcome();
                     return TreeWalkResult {
+                        web_areas: Vec::new(),
                         tree_markdown: walk.note().unwrap_or_default(),
                         nodes,
                         truncated: walk.truncated(),
@@ -507,6 +523,7 @@ fn walk_tree_with_web_content(
                             budget.stop_for_app_unresponsive();
                             let walk = budget.outcome();
                             return TreeWalkResult {
+                                web_areas: Vec::new(),
                                 tree_markdown: walk.note().unwrap_or_default(),
                                 nodes,
                                 truncated: walk.truncated(),
@@ -552,6 +569,7 @@ fn walk_tree_with_web_content(
         }
 
         // Walk each top-level child at depth 0.
+        let mut next_scroll_id = 0;
         let shares = SiblingShares::reserve(&mut budget, false, walk_these.len());
         for (position, child) in walk_these.into_iter().enumerate() {
             budget.release(shares.of(position));
@@ -562,11 +580,16 @@ fn walk_tree_with_web_content(
                 None,
                 false,
                 false,
+                None,
+                None,
+                &[],
+                &mut next_scroll_id,
                 &mut nodes,
                 &mut lines,
                 &mut index_counter,
                 &mut budget,
                 &mut depth_truncated,
+                &mut web_areas,
                 max_depth,
                 include_web_content,
             );
@@ -594,6 +617,7 @@ fn walk_tree_with_web_content(
     }
 
     TreeWalkResult {
+        web_areas,
         tree_markdown,
         nodes,
         truncated: walk.truncated(),
@@ -838,11 +862,16 @@ unsafe fn walk_element(
     parent_index: Option<usize>,
     in_native_menu: bool,
     in_web_content: bool,
+    web_origin: Option<&str>,
+    web_path: Option<&str>,
+    scroll_path: &[u64],
+    next_scroll_id: &mut u64,
     nodes: &mut Vec<AXNode>,
     lines: &mut Vec<(usize, String)>,
     counter: &mut usize,
     budget: &mut WalkBudget,
     depth_truncated: &mut bool,
+    web_areas: &mut Vec<String>,
     max_depth: usize,
     include_web_content: bool,
 ) {
@@ -886,6 +915,32 @@ unsafe fn walk_element(
     if in_web_content && !include_web_content {
         return;
     }
+    let (area_origin, area_path);
+    let (web_origin, web_path) = if is_web_content_role(&role) {
+        let url = attrs.url(NodeAttr::Url);
+        area_origin = url
+            .as_deref()
+            .and_then(cua_driver_core::window_inspection::web_origin);
+        area_path = area_origin.as_ref().and(
+            url.as_deref()
+                .and_then(cua_driver_core::window_inspection::web_path),
+        );
+        web_areas.push(area_origin.clone().unwrap_or_default());
+        (area_origin.as_deref(), area_path.as_deref())
+    } else {
+        (web_origin, web_path)
+    };
+    let extended_path;
+    let child_scroll_path = if matches!(
+        role.as_str(),
+        "AXScrollArea" | "AXList" | "AXTable" | "AXOutline"
+    ) {
+        extended_path = [scroll_path, &[*next_scroll_id]].concat();
+        *next_scroll_id += 1;
+        extended_path.as_slice()
+    } else {
+        scroll_path
+    };
 
     // Sticky: once inside a native menu subtree (outside web content),
     // all descendants use Deferred so intermediate wrappers (AXGroup,
@@ -967,11 +1022,16 @@ unsafe fn walk_element(
                 parent_index,
                 in_native_menu,
                 in_web_content,
+                web_origin,
+                web_path,
+                child_scroll_path,
+                next_scroll_id,
                 nodes,
                 lines,
                 counter,
                 budget,
                 depth_truncated,
+                web_areas,
                 max_depth,
                 include_web_content,
             );
@@ -1058,11 +1118,16 @@ unsafe fn walk_element(
                 parent_index,
                 in_native_menu,
                 in_web_content,
+                web_origin,
+                web_path,
+                child_scroll_path,
+                next_scroll_id,
                 nodes,
                 lines,
                 counter,
                 budget,
                 depth_truncated,
+                web_areas,
                 max_depth,
                 include_web_content,
             );
@@ -1141,6 +1206,9 @@ unsafe fn walk_element(
             selected: control_state.selected,
             url: control_state.url.clone(),
             in_web_content,
+            web_origin: web_origin.map(str::to_owned),
+            web_path: web_path.map(str::to_owned),
+            scroll_path: scroll_path.to_vec(),
         }
     } else {
         AXNode {
@@ -1179,6 +1247,9 @@ unsafe fn walk_element(
             selected: control_state.selected,
             url: control_state.url.clone(),
             in_web_content,
+            web_origin: web_origin.map(str::to_owned),
+            web_path: web_path.map(str::to_owned),
+            scroll_path: scroll_path.to_vec(),
         }
     };
 
@@ -1216,11 +1287,16 @@ unsafe fn walk_element(
             next_parent,
             in_native_menu,
             in_web_content,
+            web_origin,
+            web_path,
+            child_scroll_path,
+            next_scroll_id,
             nodes,
             lines,
             counter,
             budget,
             depth_truncated,
+            web_areas,
             max_depth,
             include_web_content,
         );
@@ -1721,6 +1797,9 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
+            web_path: None,
+            scroll_path: vec![],
         };
         assert_eq!(
             format_node_line(&node),
@@ -1764,6 +1843,9 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
+            web_path: None,
+            scroll_path: vec![],
         };
         assert_eq!(
             format_node_line(&node),
@@ -1801,6 +1883,9 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
+            web_path: None,
+            scroll_path: vec![],
         };
         let rendered = format_node_line(&node);
         assert_eq!(rendered.lines().count(), 1, "{rendered}");
@@ -1859,6 +1944,9 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            web_origin: None,
+            web_path: None,
+            scroll_path: Vec::new(),
         }
     }
 

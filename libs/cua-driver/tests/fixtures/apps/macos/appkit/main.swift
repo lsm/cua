@@ -253,6 +253,7 @@ final class HarnessWindowController: NSObject, NSTextFieldDelegate, NSTableViewD
     let saveSheetLabel = NSTextField(labelWithString: "save_sheet=none")
     let popupValueLabel = NSTextField(labelWithString: "popup_value=Choose a team")
     let scrollOffsetLabel = NSTextField(labelWithString: "scroll_offset=0")
+    var snapshotInsertionParent: NSStackView?
     let accelCountLabel = NSTextField(labelWithString: "accel_fired=0")
     var accelCount = 0
     var keyMonitor: Any?
@@ -311,6 +312,16 @@ final class HarnessWindowController: NSObject, NSTextFieldDelegate, NSTableViewD
     // MARK: - Layout
 
     private func buildContent() {
+        if ProcessInfo.processInfo.environment["CUA_APPKIT_BUTTON_EFFECTS"] == "1" {
+            let view = NSView(frame: window.contentLayoutRect)
+            window.contentView = view
+            view.addSubview(effectButton("Delete", 20, #selector(openConfirmation)))
+            view.addSubview(effectButton("Finish", 170, #selector(finish(_:))))
+            view.addSubview(effectButton("Count", 320, #selector(onIncrement)))
+            counterLabel.frame = NSRect(x: 480, y: 60, width: 160, height: 30)
+            view.addSubview(counterLabel)
+            return
+        }
         let content = NSStackView()
         content.orientation = .vertical
         content.alignment = .leading
@@ -332,6 +343,9 @@ final class HarnessWindowController: NSObject, NSTextFieldDelegate, NSTableViewD
         counterRow.addArrangedSubview(inc)
         counterRow.addArrangedSubview(reset)
         counterRow.addArrangedSubview(counterLabel)
+        if ProcessInfo.processInfo.environment["CUA_APPKIT_SNAPSHOT_LOCATE"] == "1" {
+            snapshotInsertionParent = counterRow
+        }
         content.addArrangedSubview(counterRow)
 
         // text_body
@@ -616,6 +630,39 @@ final class HarnessWindowController: NSObject, NSTextFieldDelegate, NSTableViewD
             content.widthAnchor.constraint(equalToConstant: 700),
         ])
         window.contentView = container
+    }
+
+    private final class Confirmation: NSView {
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .init(rawValue: "AXSheet") }
+    }
+
+    private func effectButton(_ title: String, _ x: CGFloat, _ action: Selector) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        button.frame = NSRect(x: x, y: 60, width: 120, height: 32)
+        button.setAccessibilityIdentifier("effect-" + title)
+        return button
+    }
+
+    @objc private func openConfirmation() {
+        let sheet = Confirmation(frame: NSRect(x: 20, y: 150, width: 320, height: 120))
+        sheet.addSubview(effectButton("Yes", 20, #selector(dismissConfirmation(_:))))
+        sheet.addSubview(effectButton("Idle", 170, #selector(idle)))
+        window.contentView!.addSubview(sheet)
+    }
+
+    @objc private func idle() {}
+
+    @objc private func dismissConfirmation(_ sender: NSButton) {
+        // Keep the sheet attached while the parent-addressed press returns.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) {
+            sender.superview?.removeFromSuperview()
+        }
+    }
+
+    @objc private func finish(_ sender: NSButton) {
+        sender.title = "Finished"
+        sender.isEnabled = false
     }
 
     /// Opt-in controls for the jev-use native tasks. They are appended below
@@ -904,6 +951,8 @@ final class HarnessWindowController: NSObject, NSTextFieldDelegate, NSTableViewD
     // MARK: - Actions
 
     @objc private func onIncrement() {
+        snapshotInsertionParent?.addArrangedSubview(NSTextField(labelWithString: "Inserted snapshot row"))
+        snapshotInsertionParent = nil
         counterValue += 1
         counterLabel.stringValue = "counter=\(counterValue)"
         writeTaskState()

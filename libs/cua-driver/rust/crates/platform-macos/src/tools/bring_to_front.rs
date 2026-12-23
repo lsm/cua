@@ -22,7 +22,7 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use serde_json::{json, Value};
 
 use super::process_exists;
-use crate::ax::bindings::raise_exact_window_of_pid;
+use crate::ax::bindings::{raise_exact_window_across_spaces, raise_exact_window_of_pid};
 use crate::windows::{overlap_area, WindowBounds, WindowInfo};
 
 pub struct BringToFrontTool;
@@ -623,7 +623,7 @@ impl BringToFrontTool {
                     NSApplicationActivationOptions::NSApplicationActivateAllWindows,
                 )
             };
-            let ax_window_requested = raise_exact_window_of_pid(pid, window_id);
+            let ax_window_requested = raise_exact_window_across_spaces(pid, window_id);
             let path = match (
                 skylight_process_accepted,
                 skylight_exact_accepted,
