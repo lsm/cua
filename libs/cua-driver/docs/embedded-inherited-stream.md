@@ -7,6 +7,10 @@ admits only this directly spawned entry:
 cua-driver __private-worker --generation <generation> --transport-fd=<fd>
 ```
 
+The one other admitted entry is the `launch_app` helper, a copy the driver starts
+of itself with `--cua-internal-launch-app` as its only argument. It is admitted
+only when its parent is running the same signed code.
+
 The requirement is a build input sealed by signing the resulting binary. It
 must identify the trusted host's signing identity and code. A runtime variable,
 UID, or the protocol's advisory host bundle identifier cannot replace it.
@@ -28,4 +32,5 @@ The embedding host must verify its signed child before launch.
 Run `tests/runners/macos/inherited-stream.sh` from the driver component to build
 a guarded child and two signed native hosts. The opt-in fixture checks framing,
 parent substitution, invalid descriptors, alternate entries and EOF cleanup.
-It uses temporary state and metadata requests, with no desktop input or consent.
+It uses temporary state and starts its own Calculator instance in the background,
+then ends it, with no desktop input or consent.

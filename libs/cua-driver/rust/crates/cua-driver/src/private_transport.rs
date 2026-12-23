@@ -23,6 +23,9 @@ pub fn guard() -> anyhow::Result<()> {
         }
         return Ok(());
     };
+    if args == [platform_macos::apps::launch_helper::LAUNCH_HELPER_ARG] {
+        return require_driver_parent();
+    }
     if args.len() != 4
         || args[0] != "__private-worker"
         || args[1] != "--generation"
@@ -105,6 +108,35 @@ pub fn guard() -> anyhow::Result<()> {
         .lock()
         .map_err(|_| anyhow::anyhow!("embedded channel unavailable"))? = Some(stream);
     Ok(())
+}
+
+/// `launch_app` starts a copy of this driver as its launch helper, so that
+/// entry is open only to a parent running the very same signed code.
+fn require_driver_parent() -> anyhow::Result<()> {
+    let parent = unsafe { libc::getppid() };
+    let own = code_hash(unsafe { libc::getpid() }).context("unsigned driver")?;
+    if parent <= 1 || code_hash(parent).ok() != Some(own) || unsafe { libc::getppid() } != parent {
+        bail!("launch helper parent is not this driver");
+    }
+    Ok(())
+}
+
+/// The code directory hash the kernel holds for a running process.
+fn code_hash(pid: libc::pid_t) -> std::io::Result<[u8; 20]> {
+    const CS_OPS_CDHASH: libc::c_uint = 5;
+    extern "C" {
+        fn csops(
+            pid: libc::pid_t,
+            operation: libc::c_uint,
+            data: *mut libc::c_void,
+            size: libc::size_t,
+        ) -> libc::c_int;
+    }
+    let mut hash = [0u8; 20];
+    if unsafe { csops(pid, CS_OPS_CDHASH, hash.as_mut_ptr().cast(), hash.len()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(hash)
 }
 
 fn watch(stream: UnixStream) -> anyhow::Result<std::thread::JoinHandle<()>> {
