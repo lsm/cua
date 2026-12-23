@@ -4365,6 +4365,7 @@ fn run_frame_roundtrip(spec: &BrowserSpec) {
                         "pid": fixture.pid as i64,
                         "window_id": fixture.window_id,
                         "tree_format": "elements",
+                        "max_elements": 2000,
                     }),
                 );
                 assert!(!native.is_error(), "native state failed: {}", native.raw);
