@@ -119,6 +119,22 @@ fn signed_host_owns_the_only_embedded_channel() {
     output.read_line(&mut line).unwrap();
     let status: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(status["ok"], true);
+    writeln!(
+        host.0.stdin.as_mut().unwrap(),
+        "{}",
+        json!({"protocol_version":1,"request_id":2,"generation":"fixture","operation":"call","name":"launch_app","arguments":{
+            "bundle_id":"com.apple.calculator","creates_new_application_instance":true
+        }})
+    )
+    .unwrap();
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    let launched: Value = serde_json::from_str(&line).unwrap();
+    let app = launched["result"]["structuredContent"]["pid"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("launch_app must start the app: {launched}"));
+    assert!(app > 1, "{launched}");
+    assert_eq!(unsafe { libc::kill(app as i32, libc::SIGKILL) }, 0);
     let listing = Command::new("/usr/sbin/lsof")
         .args(["-a", "-p", &pid.to_string(), "-U", "-Fnt"])
         .output()
@@ -189,6 +205,18 @@ fn signed_host_owns_the_only_embedded_channel() {
         (
             fixture.as_str(),
             vec!["mcp", "--direct"],
+            vec![],
+            "private embedded entry required",
+        ),
+        (
+            fixture.as_str(),
+            vec!["--cua-internal-launch-app"],
+            vec![],
+            "launch helper parent is not this driver",
+        ),
+        (
+            fixture.as_str(),
+            vec!["--cua-internal-launch-app", "serve"],
             vec![],
             "private embedded entry required",
         ),
