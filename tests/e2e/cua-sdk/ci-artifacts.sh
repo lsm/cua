@@ -71,7 +71,7 @@ prepare() {
     local cua="$REPO/libs/cua/target/debug/cua"
     (zstd -dc "$dir/cua-e2e-build-images.tar.zst" | docker load) &
     local load=$!
-    (timeout 900 "$cua" --embedded image pull container:ghcr.io/trycua/linux:24.04 ||
+    (timeout 900 "$cua" --embedded image pull "container:${CUA_IMAGE_LINUX:-ghcr.io/trycua/linux:24.04}" ||
         echo "::warning::could not prefetch the canonical linux image; the first docs block pulls it") &
     local pull=$!
     local rc=0

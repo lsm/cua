@@ -398,6 +398,9 @@ jobs:
         # The count is E2E_SHARDS: a test pins the two together.
         shard: [1, 2, 3, 4]
     env:
+      # The image this branch last passed with. Newer ones carry a driver without
+      # tools that the 0.84.1 client and guides here use (trycua/cua#10280).
+      CUA_IMAGE_LINUX: ghcr.io/trycua/linux@sha256:d56ea4fc258bb68404725b51e0bc77b679a9ebf5c37c659c8f384a21cce5b40a
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
