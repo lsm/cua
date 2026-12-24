@@ -43,6 +43,8 @@ It checks the receipt against the fixture after each press.
 
 For element web origins and focus, follow the [web origin journey](journeys/web-origin-and-focus.md).
 
+For text set in WebKit fields, follow the [WebKit field journey](journeys/webkit-set-value.md).
+
 ## Verify exact-window activation across Spaces
 
 Run `CI: Rust macOS unit` on the candidate branch. The synthetic two-window

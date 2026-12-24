@@ -1311,6 +1311,17 @@ fn set_value_blocking(
         // write with -25200 yet exposes a readable AXValue + increment/decrement
         // actions).
         let numeric_target = value.trim().parse::<f64>().ok();
+        // WebKit applies a text field's AXValue write to whichever field the page
+        // has focused, so write only once this field holds the focus. Focus
+        // moves inside the app only; the app is not activated or raised.
+        if webkit_field && super::click::is_text_entry_role(&role) {
+            crate::input::ax_actions::with_confirmed_key_focus(
+                Some(element_ptr),
+                crate::input::ax_actions::focus_element,
+                |field| crate::input::ax_actions::element_has_keyboard_focus(pid, field),
+                || Ok(()),
+            )?;
+        }
         // Read the value before writing so an unchanged field can be reported as
         // idempotent rather than silently indistinguishable from a fresh write.
         unsafe { crate::ax::enablement::flush_pending_web_updates_for_element(pid, element) };
@@ -1355,37 +1366,6 @@ fn set_value_blocking(
                     numeric_target.is_some(),
                 );
             }
-            // WebKit form fields ignore an AXValue write while they are not
-            // the page's focused element and accept it once they are. Focus
-            // moves inside the app only; the app is not activated or raised.
-            let mut focused_retry = false;
-            if webkit_field && !secure && write_not_applied(verified, changed) {
-                let focused =
-                    unsafe { crate::ax::bindings::set_bool_attr_true(element, "AXFocused") };
-                if focused == kAXErrorSuccess
-                    && unsafe { set_string_attr(element, "AXValue", value) } == kAXErrorSuccess
-                {
-                    focused_retry = true;
-                    for _ in 0..NOT_APPLIED_REREADS {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        unsafe {
-                            crate::ax::enablement::flush_pending_web_updates_for_element(
-                                pid, element,
-                            )
-                        };
-                        after = unsafe { copy_string_attr(element, "AXValue") };
-                        (verified, changed) = classify_write(
-                            before.as_deref(),
-                            after.as_deref(),
-                            value,
-                            numeric_target.is_some(),
-                        );
-                        if !write_not_applied(verified, changed) {
-                            break;
-                        }
-                    }
-                }
-            }
             // kitty exposes no text while it is not focused, yet commits the
             // write to its pty: a blank read-back there proves nothing.
             let blank_terminal = blank_ax_value_terminal(
@@ -1420,12 +1400,7 @@ fn set_value_blocking(
             };
             Ok(SetValueOutcome {
                 detail: format!(
-                    "✅ Set AXValue on [{element_index}] {role}{}.{suffix}{commit_detail}{}",
-                    if focused_retry {
-                        " after focusing it (the first write was not applied)"
-                    } else {
-                        ""
-                    },
+                    "✅ Set AXValue on [{element_index}] {role}.{suffix}{commit_detail}{}",
                     document.note()
                 ),
                 value: after,
