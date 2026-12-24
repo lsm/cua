@@ -959,6 +959,11 @@ fn background_unavailable(c: &Ctx) -> RecoveryHint {
              set_value (it never opens the menu); if refused too, bring_to_front then \
              set_value, {FOREGROUND_CONDITION}; else report blocked."
         )),
+        (_, Some("popup_chose_another_item")) => RecoveryHint::new(format!(
+            "Check what the popup shows now. To choose the item, bring_to_front then set_value, \
+             {FOREGROUND_CONDITION}; else report blocked."
+        ))
+        .call(c.read_window()),
         (_, Some("context_menu_would_raise_window")) => RecoveryHint::new(format!(
             "Nothing changed: this context menu would raise its window above the user's. Run the \
              same command with invoke_menu or its keyboard shortcut. bring_to_front first \

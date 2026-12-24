@@ -626,7 +626,10 @@ window that another app's window covers:
   would put one of its panels on screen), `set_value` is refused with
   `background_unavailable`, reason `popup_menu_would_raise_window`, and
   nothing changes; `type_select` says why and the refusal gives the
-  current value. `click` and `right_click` on the popup, and `press_key`
+  current value. Only the first word is typed, so "New Jersey" can choose
+  "New York": the earlier item is then typed back and the reply has reason
+  `popup_chose_another_item`, `chose_instead` and `put_back`. When the page
+  moved the focus meanwhile, nothing more is typed and `put_back` is false. `click` and `right_click` on the popup, and `press_key`
   of up, down, space or return on it, would open the menu and are refused
   the same way.
 - A menu button (a SwiftUI `Menu`, `AXMenuButton`): it has no `set_value`

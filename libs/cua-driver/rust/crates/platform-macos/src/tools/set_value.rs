@@ -408,6 +408,20 @@ impl Tool for SetValueTool {
                     {
                         data["type_select"] = serde_json::json!(code);
                     }
+                    if let Some((chosen, put_back)) = &refused.chose_instead {
+                        let mut data = result.structured_content.take().unwrap_or_default();
+                        data["effect"] = serde_json::json!("partial");
+                        data["reason"] = serde_json::json!("popup_chose_another_item");
+                        data["chose_instead"] = serde_json::json!(chosen);
+                        data["put_back"] = serde_json::json!(put_back);
+                        result = ToolResult::error(chose_instead_message(
+                            &value_for_refusal,
+                            chosen,
+                            *put_back,
+                            &refused.current,
+                        ))
+                        .with_structured(data);
+                    }
                     result
                 }
                 None if e.is::<crate::input::ax_actions::KeyFocusUnconfirmed>() => {
@@ -1268,6 +1282,7 @@ fn set_value_blocking(
             window_id,
             value,
             &element_title,
+            webkit_field,
         )
         .map(|choice| SetValueOutcome {
             detail: choice.detail,
@@ -2124,6 +2139,9 @@ struct PopupMenuWouldRaise {
     current: String,
     /// Why choosing the item by typing its title did not work, when tried.
     type_select: Option<&'static str>,
+    /// The other item that typing chose. `current` is what the popup shows
+    /// after its earlier item was typed back.
+    chose_instead: Option<(String, bool)>,
 }
 
 impl std::fmt::Display for PopupMenuWouldRaise {
@@ -2191,6 +2209,9 @@ fn shows_item(shown: &str, wanted: &str) -> bool {
 /// interval (about one second); wait this long after the last key.
 const TYPE_SELECT_COMMIT: std::time::Duration = std::time::Duration::from_millis(1800);
 const TYPE_SELECT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+/// How long a WebKit page may take to handle one key. It chooses at every key,
+/// not once typing pauses.
+const WEBKIT_KEY_SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// The keys that type-select `title` in a closed popup: its characters up to
 /// the first whitespace or control character. A space (like Return or an
@@ -2225,6 +2246,9 @@ enum TypeSelectMiss {
     /// Keys were typed but the popup does not show the item. `shown` is what
     /// it shows afterwards.
     NotChosen { shown: String },
+    /// The keys chose another item, and the earlier one was typed back.
+    /// `put_back` is whether the popup shows it again.
+    OtherItem { chosen: String, put_back: bool },
 }
 
 impl TypeSelectMiss {
@@ -2236,12 +2260,15 @@ impl TypeSelectMiss {
             Self::ActivationShowedWindows => "activation_showed_windows",
             Self::NotFocused => "popup_not_focused",
             Self::NotChosen { .. } => "item_not_chosen",
+            Self::OtherItem { .. } => "chose_another_item",
         }
     }
 }
 
 /// Type `keys` with `press` and wait, reading the popup with `shown`, until it
-/// shows `wanted` or `commit` has passed since the last key.
+/// shows `wanted` or `commit` has passed since the last key. A key that `press`
+/// refuses ends the typing. With a `settle`, each key waits that long for the
+/// popup to change, so that `press` sees what the key before it did.
 fn run_type_select(
     wanted: &str,
     keys: &[char],
@@ -2249,13 +2276,33 @@ fn run_type_select(
     mut shown: impl FnMut() -> String,
     commit: std::time::Duration,
     poll: std::time::Duration,
+    settle: std::time::Duration,
 ) -> Result<String, TypeSelectMiss> {
     if keys.is_empty() {
         return Err(TypeSelectMiss::NoKeys);
     }
     for &key in keys {
+        let earlier = (!settle.is_zero()).then(&mut shown);
         if press(key).is_err() {
-            return Err(TypeSelectMiss::NotChosen { shown: shown() });
+            // A key before this one may have chosen the item only now.
+            let shown = shown();
+            return if shows_item(&shown, wanted) {
+                Ok(shown)
+            } else {
+                Err(TypeSelectMiss::NotChosen { shown })
+            };
+        }
+        let Some(earlier) = earlier else { continue };
+        let handled = std::time::Instant::now() + settle;
+        loop {
+            let now_shown = shown();
+            if shows_item(&now_shown, wanted) {
+                return Ok(now_shown);
+            }
+            if now_shown != earlier || std::time::Instant::now() >= handled {
+                break;
+            }
+            std::thread::sleep(poll.min(settle / 10));
         }
     }
     let deadline = std::time::Instant::now() + commit;
@@ -2269,6 +2316,45 @@ fn run_type_select(
         }
         std::thread::sleep(poll);
     }
+}
+
+/// [`run_type_select`], typing the popup's earlier item `before` back when the
+/// keys chose another one. Only a title's first word is typed, so "New Jersey"
+/// chooses "New York" in a list that has it first.
+fn type_select_or_put_back(
+    before: &str,
+    wanted: &str,
+    mut press: impl FnMut(char) -> anyhow::Result<()>,
+    mut shown: impl FnMut() -> String,
+    commit: std::time::Duration,
+    poll: std::time::Duration,
+    settle: std::time::Duration,
+) -> Result<String, TypeSelectMiss> {
+    let keys = type_select_keys(wanted);
+    let missed = run_type_select(wanted, &keys, &mut press, &mut shown, commit, poll, settle);
+    match missed {
+        Err(TypeSelectMiss::NotChosen { shown: chosen }) if !shows_item(&chosen, before) => {
+            let keys = type_select_keys(before);
+            let put_back =
+                run_type_select(before, &keys, &mut press, &mut shown, commit, poll, settle)
+                    .is_ok();
+            Err(TypeSelectMiss::OtherItem { chosen, put_back })
+        }
+        result => result,
+    }
+}
+
+/// What `set_value` says when typing `wanted` chose another item.
+fn chose_instead_message(wanted: &str, chosen: &str, put_back: bool, current: &str) -> String {
+    let now = if put_back {
+        format!("The popup shows \"{current}\" again, but the app may have seen both changes.")
+    } else {
+        format!("The popup was changed and now shows \"{current}\".")
+    };
+    format!(
+        "\"{wanted}\" was not chosen: typing its first word chose \"{chosen}\". {now} Choosing it \
+         needs the menu open, which would raise this window above the user's."
+    )
 }
 
 /// How long an app may take to handle the in-app activation records before it
@@ -2438,11 +2524,13 @@ fn select_appkit_popup_by_type_select(
     pid: i32,
     window_id: u32,
     value: &str,
+    webkit: bool,
 ) -> Result<PopupChoice, TypeSelectMiss> {
     let wanted = value.trim();
     // An AppKit popup reports no AXTitle; name it by its label.
     let element_title = super::menu_raise::label(popup);
-    if shows_item(&popup_shown_value(popup), wanted) {
+    let before = popup_shown_value(popup);
+    if shows_item(&before, wanted) {
         return Ok(PopupChoice {
             detail: format!(
                 "✅ '{wanted}' is already selected in AXPopUpButton [{element_index}] \
@@ -2453,8 +2541,7 @@ fn select_appkit_popup_by_type_select(
             route: None,
         });
     }
-    let keys = type_select_keys(wanted);
-    if keys.is_empty() {
+    if type_select_keys(wanted).is_empty() {
         return Err(TypeSelectMiss::NoKeys);
     }
     // AppKit applies type-select only in an app it counts as active. One that
@@ -2512,13 +2599,26 @@ fn select_appkit_popup_by_type_select(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let result = run_type_select(
+    let result = type_select_or_put_back(
+        &before,
         wanted,
-        &keys,
-        |key| press_type_select_key(pid, key),
+        // A page may focus another field as soon as a key changes the popup;
+        // the next key would be typed into that field.
+        |key| {
+            anyhow::ensure!(
+                crate::input::ax_actions::element_has_keyboard_focus(pid, popup_address),
+                "the popup lost the keyboard focus"
+            );
+            press_type_select_key(pid, key)
+        },
         || popup_shown_value(popup),
         TYPE_SELECT_COMMIT,
         TYPE_SELECT_POLL,
+        if webkit {
+            WEBKIT_KEY_SETTLE
+        } else {
+            std::time::Duration::ZERO
+        },
     );
     drop(scope);
     drop(activation);
@@ -2623,6 +2723,7 @@ fn select_popup_option(
     window_id: u32,
     value: &str,
     element_title: &str,
+    webkit: bool,
 ) -> anyhow::Result<PopupChoice> {
     if let Some(detail) = select_chromium_popup_by_typeahead(
         element,
@@ -2674,6 +2775,7 @@ fn select_popup_option(
                     pid,
                     window_id,
                     value,
+                    webkit,
                 ) {
                     Ok(choice) => return Ok(choice),
                     Err(miss) => {
@@ -2683,6 +2785,12 @@ fn select_popup_option(
                             title: super::menu_raise::label(element),
                             current: popup_shown_value(element),
                             type_select: Some(miss.code()),
+                            chose_instead: match miss {
+                                TypeSelectMiss::OtherItem { chosen, put_back } => {
+                                    Some((chosen, put_back))
+                                }
+                                _ => None,
+                            },
                         }));
                     }
                 }
@@ -2692,6 +2800,7 @@ fn select_popup_option(
                 title: super::menu_raise::label(element),
                 current: popup_shown_value(element),
                 type_select: None,
+                chose_instead: None,
             }));
         }
         let closed_titles = if already_open {
@@ -2806,7 +2915,10 @@ fn select_popup_option(
 
 #[cfg(test)]
 mod type_select_tests {
-    use super::{run_type_select, type_select_keys, TypeSelectMiss};
+    use super::{
+        chose_instead_message, run_type_select, type_select_keys, type_select_or_put_back,
+        TypeSelectMiss,
+    };
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
 
@@ -2818,6 +2930,7 @@ mod type_select_tests {
         items: Vec<&'static str>,
         shown: RefCell<String>,
         typed: RefCell<String>,
+        paused: Cell<bool>,
         active: bool,
     }
 
@@ -2827,16 +2940,21 @@ mod type_select_tests {
                 items: items.to_vec(),
                 shown: RefCell::new(shown.into()),
                 typed: RefCell::new(String::new()),
+                paused: Cell::new(false),
                 active,
             }
         }
 
         fn press(&self, key: char) -> anyhow::Result<()> {
+            if self.paused.take() {
+                self.typed.borrow_mut().clear();
+            }
             self.typed.borrow_mut().push(key);
             Ok(())
         }
 
         fn read(&self) -> String {
+            self.paused.set(true);
             let typed = self.typed.borrow().to_lowercase();
             if self.active && !typed.is_empty() {
                 if let Some(item) = self
@@ -2852,13 +2970,15 @@ mod type_select_tests {
     }
 
     fn choose(popup: &FakePopup, wanted: &str) -> Result<String, TypeSelectMiss> {
-        run_type_select(
+        let before = popup.shown.borrow().clone();
+        type_select_or_put_back(
+            &before,
             wanted,
-            &type_select_keys(wanted),
             |key| popup.press(key),
             || popup.read(),
             Duration::from_millis(30),
             Duration::from_millis(5),
+            Duration::ZERO,
         )
     }
 
@@ -2906,14 +3026,103 @@ mod type_select_tests {
 
     #[test]
     fn a_title_whose_first_word_names_another_item_is_not_chosen() {
-        // "High" is a prefix of "High priority" and comes first: the popup
-        // shows "High", which is not what was asked for.
-        let popup = FakePopup::new(&["Low", "High", "High priority"], "Low", true);
+        // "New" also starts "New York", which comes first: the popup shows
+        // it, so the earlier item is typed back.
+        let popup = FakePopup::new(&["Choose", "New York", "New Jersey"], "Choose", true);
         assert_eq!(
-            choose(&popup, "High priority"),
-            Err(TypeSelectMiss::NotChosen {
-                shown: "High".into()
+            choose(&popup, "New Jersey"),
+            Err(TypeSelectMiss::OtherItem {
+                chosen: "New York".into(),
+                put_back: true
             })
+        );
+        assert_eq!(popup.read(), "Choose");
+    }
+
+    /// A WebKit popup: it chooses at each key, and its page then focuses another
+    /// field.
+    fn choose_in_a_page_that_moves_the_focus(
+        wanted: &str,
+    ) -> (Result<String, TypeSelectMiss>, String) {
+        let typed = RefCell::new(String::new());
+        let shown = || {
+            if typed.borrow().is_empty() {
+                "Choose".to_owned()
+            } else {
+                "New York".to_owned()
+            }
+        };
+        let result = type_select_or_put_back(
+            "Choose",
+            wanted,
+            |key| {
+                anyhow::ensure!(typed.borrow().is_empty(), "focus moved");
+                typed.borrow_mut().push(key);
+                Ok(())
+            },
+            shown,
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            Duration::from_millis(30),
+        );
+        let typed = typed.borrow().clone();
+        (result, typed)
+    }
+
+    #[test]
+    fn no_key_follows_once_the_popup_lost_the_focus() {
+        let (result, typed) = choose_in_a_page_that_moves_the_focus("New Jersey");
+        assert_eq!(
+            result,
+            Err(TypeSelectMiss::OtherItem {
+                chosen: "New York".into(),
+                put_back: false
+            })
+        );
+        assert_eq!(typed, "N");
+        let (result, typed) = choose_in_a_page_that_moves_the_focus("New York");
+        assert_eq!((result, typed), (Ok("New York".into()), "N".into()));
+    }
+
+    #[test]
+    fn an_item_that_shows_only_after_the_focus_moved_is_chosen() {
+        // The page handles the first key after its settle time, then focuses
+        // another field, so the second key is refused.
+        let refused = Cell::new(false);
+        let typed = Cell::new(0);
+        let result = type_select_or_put_back(
+            "Choose",
+            "New York",
+            |_| {
+                refused.set(typed.replace(typed.get() + 1) > 0);
+                anyhow::ensure!(!refused.get(), "focus moved");
+                Ok(())
+            },
+            || if refused.get() { "New York" } else { "Choose" }.to_owned(),
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            Duration::from_millis(30),
+        );
+        assert_eq!(result, Ok("New York".into()));
+        assert_eq!(typed.get(), 2);
+    }
+
+    #[test]
+    fn an_earlier_item_that_cannot_be_typed_back_is_reported() {
+        let popup = FakePopup::new(&["New York", "Old Town", "Old Mill"], "Old Mill", true);
+        assert_eq!(
+            choose(&popup, "New Jersey"),
+            Err(TypeSelectMiss::OtherItem {
+                chosen: "New York".into(),
+                put_back: false
+            })
+        );
+        let shown = popup.read();
+        assert_eq!(shown, "Old Town");
+        let message = chose_instead_message("New Jersey", "New York", false, &shown);
+        assert!(
+            message.contains("was changed and now shows \"Old Town\""),
+            "{message}"
         );
     }
 
@@ -2945,6 +3154,7 @@ mod type_select_tests {
             || popup.read(),
             Duration::from_millis(30),
             Duration::from_millis(5),
+            Duration::ZERO,
         );
         assert_eq!(
             result,

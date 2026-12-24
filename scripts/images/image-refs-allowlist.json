@@ -331,6 +331,12 @@
         "libs/cua/crates/cua-contrib/tests/common/mod.rs"
       ]
     },
+    "ghcr.io/trycua/linux@sha256:d56ea4fc258bb68404725b51e0bc77b679a9ebf5c37c659c8f384a21cce5b40a": {
+      "reason": "the 24.04 image the 0.84.1 driver branch last passed its SDK tests with; the moved tag carries a driver without get_screen_size",
+      "paths": [
+        ".github/workflows/e2e-cua-sdk.yml"
+      ]
+    },
     "ghcr.io/trycua/linux@sha256:50c472ed336a77e8895910ba1cf5066b75def0d7bb86907e476e7ca9ea0972a7": {
       "reason": "synthetic tag or digest in a test (parser, resolver or tag-safety input), never pulled",
       "paths": [
