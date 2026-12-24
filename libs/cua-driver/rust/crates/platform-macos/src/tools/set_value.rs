@@ -410,6 +410,9 @@ impl Tool for SetValueTool {
                     }
                     result
                 }
+                None if e.is::<crate::input::ax_actions::KeyFocusUnconfirmed>() => {
+                    focus_unconfirmed_result(element_index)
+                }
                 None => ToolResult::error(format!("set_value failed: {e}")),
             },
             Err(e) => ToolResult::error(format!("Task error: {e}")),
@@ -1310,7 +1313,23 @@ fn set_value_blocking(
         // direct writes are rejected (SwiftUI AXSlider rejects every AXValue
         // write with -25200 yet exposes a readable AXValue + increment/decrement
         // actions).
-        let numeric_target = value.trim().parse::<f64>().ok();
+        let webkit_text = webkit_field && super::click::is_text_entry_role(&role);
+        // WebKit accepts a number for a text field and leaves the field as it was,
+        // so digits go there as text.
+        let numeric_target = value.trim().parse::<f64>().ok().filter(|_| !webkit_text);
+        // WebKit applies a text field's AXValue write to whichever field the page
+        // has focused, so write only once this field holds the focus. Focus
+        // moves inside the app only; the app is not activated or raised.
+        // Editable areas, an editor's whole page included, are AXTextArea too. A
+        // write to a slider, a web area or static text leaves the focused field alone.
+        if webkit_text {
+            crate::input::ax_actions::with_confirmed_key_focus(
+                Some(element_ptr),
+                crate::input::ax_actions::focus_element,
+                |field| crate::input::ax_actions::element_has_keyboard_focus(pid, field),
+                || Ok(()),
+            )?;
+        }
         // Read the value before writing so an unchanged field can be reported as
         // idempotent rather than silently indistinguishable from a fresh write.
         unsafe { crate::ax::enablement::flush_pending_web_updates_for_element(pid, element) };
@@ -1355,37 +1374,6 @@ fn set_value_blocking(
                     numeric_target.is_some(),
                 );
             }
-            // WebKit form fields ignore an AXValue write while they are not
-            // the page's focused element and accept it once they are. Focus
-            // moves inside the app only; the app is not activated or raised.
-            let mut focused_retry = false;
-            if webkit_field && !secure && write_not_applied(verified, changed) {
-                let focused =
-                    unsafe { crate::ax::bindings::set_bool_attr_true(element, "AXFocused") };
-                if focused == kAXErrorSuccess
-                    && unsafe { set_string_attr(element, "AXValue", value) } == kAXErrorSuccess
-                {
-                    focused_retry = true;
-                    for _ in 0..NOT_APPLIED_REREADS {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        unsafe {
-                            crate::ax::enablement::flush_pending_web_updates_for_element(
-                                pid, element,
-                            )
-                        };
-                        after = unsafe { copy_string_attr(element, "AXValue") };
-                        (verified, changed) = classify_write(
-                            before.as_deref(),
-                            after.as_deref(),
-                            value,
-                            numeric_target.is_some(),
-                        );
-                        if !write_not_applied(verified, changed) {
-                            break;
-                        }
-                    }
-                }
-            }
             // kitty exposes no text while it is not focused, yet commits the
             // write to its pty: a blank read-back there proves nothing.
             let blank_terminal = blank_ax_value_terminal(
@@ -1420,12 +1408,7 @@ fn set_value_blocking(
             };
             Ok(SetValueOutcome {
                 detail: format!(
-                    "✅ Set AXValue on [{element_index}] {role}{}.{suffix}{commit_detail}{}",
-                    if focused_retry {
-                        " after focusing it (the first write was not applied)"
-                    } else {
-                        ""
-                    },
+                    "✅ Set AXValue on [{element_index}] {role}.{suffix}{commit_detail}{}",
                     document.note()
                 ),
                 value: after,
@@ -1569,6 +1552,23 @@ const NOT_APPLIED_REREADS: usize = 3;
 /// the accessibility write (LibreOffice Calc cells do) but did not apply it.
 fn write_not_applied(verified: Option<bool>, changed: Option<bool>) -> bool {
     verified == Some(false) && changed == Some(false)
+}
+
+/// The refusal for a WebKit field that never took the focus. A write would have
+/// gone to the field that holds it.
+fn focus_unconfirmed_result(element_index: usize) -> ToolResult {
+    let message = format!(
+        "set_value wrote nothing: element [{element_index}] did not take the keyboard focus, and \
+         this page would have put the value in the field that has it. Nothing changed."
+    );
+    ToolResult::error(message.clone()).with_structured(serde_json::json!({
+        "code": "set_value_unavailable",
+        "path": "ax",
+        "verified": false,
+        "effect": "refused",
+        "dispatched": false,
+        "message": message,
+    }))
 }
 
 /// The refusal for a write the app did not apply. Nothing changed, so a
@@ -3401,11 +3401,11 @@ mod tests {
 
     use super::{
         apply_surface_trust, apply_verification_label, blank_ax_value_terminal, calc_cell_record,
-        classify_write, commit_written_value, file_name_needs_rename, honest_verdict,
-        is_file_name_cell, is_get_info_name_field, judge_commit, keystrokes_for_host,
-        needs_clear_first, not_applied_result, refused_keystroke_plan, text_field_host,
-        write_not_applied, write_plan, FieldSettle, SetValueOutcome, TextFieldHost, WritePlan,
-        FIELD_QUIET, GET_INFO_RENAME_ROUTE, LIST_RENAME_ROUTE,
+        classify_write, commit_written_value, file_name_needs_rename, focus_unconfirmed_result,
+        honest_verdict, is_file_name_cell, is_get_info_name_field, judge_commit,
+        keystrokes_for_host, needs_clear_first, not_applied_result, refused_keystroke_plan,
+        text_field_host, write_not_applied, write_plan, FieldSettle, SetValueOutcome,
+        TextFieldHost, WritePlan, FIELD_QUIET, GET_INFO_RENAME_ROUTE, LIST_RENAME_ROUTE,
     };
     use cua_driver_contract::ActionCommit;
     use std::time::Duration;
@@ -3639,6 +3639,17 @@ mod tests {
         let data = refusal.structured_content.unwrap();
         assert_eq!(data["code"], "write_not_applied");
         assert_eq!(data["effect"], "not_applied");
+    }
+
+    #[test]
+    fn unconfirmed_focus_says_nothing_was_written() {
+        let refusal = focus_unconfirmed_result(7);
+        assert_eq!(refusal.is_error, Some(true));
+        let data = refusal.structured_content.unwrap();
+        assert_eq!(data["code"], "set_value_unavailable");
+        assert_eq!(data["effect"], "refused");
+        let message = data["message"].as_str().unwrap();
+        assert!(message.contains("element [7]") && message.contains("wrote nothing"));
     }
 
     #[test]

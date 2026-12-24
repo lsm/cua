@@ -2638,6 +2638,68 @@ fn webkit_background_paste_runs_the_edit_menu_item() {
     resume_first_failure(failure);
 }
 
+/// WebKit applies a text field's `AXValue` write to the field the page has
+/// focused. The page focuses `number-input` when it loads, so setting the other
+/// fields must leave it, and each other, as they were.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn webkit_set_value_writes_only_the_addressed_field() {
+    let fields = [("keyboard-input", "first"), ("txt-input", "2015550123")];
+    let mut failure = None;
+    for spec in host_specs()
+        .into_iter()
+        .filter(|spec| matches!(spec.name, "tauri" | "wkwebview"))
+    {
+        let case = CaseSpec::delivered(
+            format!("macos-{}-set-value-two-fields-ax-background", spec.name),
+            spec.name,
+            "platform-webview",
+            "set_value",
+            Targeting::Ax,
+            Delivery::Background,
+            Scope::Window,
+            cua_driver_testkit::e2e::DriverRoute::MacosAxValue,
+            vec![
+                OracleKind::FixtureState,
+                OracleKind::Focus,
+                OracleKind::ZOrder,
+                OracleKind::NoLeakedInput,
+                OracleKind::Cursor,
+            ],
+        );
+        if !cell_selected(&case) {
+            continue;
+        }
+        let result = run_host_case_with_outcome(case, &spec, |fixture| {
+            let state = snapshot(fixture);
+            for (id, value) in fields {
+                let mut args = action_target_args(fixture, &state, id, "ax", "background");
+                let object = args.as_object_mut().expect("action arguments object");
+                object.remove("delivery_mode");
+                object.insert("value".to_owned(), serde_json::json!(value));
+                let response = fixture.driver.call("set_value", args);
+                assert!(
+                    !response.is_error(),
+                    "{}: set_value on {id} failed: {}",
+                    fixture.name,
+                    response.raw
+                );
+                assert_fixture_value(fixture, id, value);
+            }
+            assert_fixture_value(fixture, "number-input", "42");
+            for (id, value) in fields {
+                assert_fixture_value(fixture, id, value);
+            }
+            delivered_observation()
+        });
+        if failure.is_none() {
+            failure = result;
+        }
+    }
+    resume_first_failure(failure);
+}
+
 #[test]
 #[ignore]
 fn shared_web_action_matrix_is_state_verified() {
