@@ -2639,7 +2639,8 @@ fn webkit_background_paste_runs_the_edit_menu_item() {
 }
 
 /// WebKit applies a text field's `AXValue` write to the field the page has
-/// focused. Setting a second field must leave the first one as it was.
+/// focused. The page focuses `number-input` when it loads, so setting the other
+/// fields must leave it, and each other, as they were.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore]
@@ -2686,6 +2687,7 @@ fn webkit_set_value_writes_only_the_addressed_field() {
                 );
                 assert_fixture_value(fixture, id, value);
             }
+            assert_fixture_value(fixture, "number-input", "42");
             for (id, value) in fields {
                 assert_fixture_value(fixture, id, value);
             }
