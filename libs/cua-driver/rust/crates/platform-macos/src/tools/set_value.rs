@@ -410,6 +410,9 @@ impl Tool for SetValueTool {
                     }
                     result
                 }
+                None if e.is::<crate::input::ax_actions::KeyFocusUnconfirmed>() => {
+                    focus_unconfirmed_result(element_index)
+                }
                 None => ToolResult::error(format!("set_value failed: {e}")),
             },
             Err(e) => ToolResult::error(format!("Task error: {e}")),
@@ -1317,6 +1320,8 @@ fn set_value_blocking(
         // WebKit applies a text field's AXValue write to whichever field the page
         // has focused, so write only once this field holds the focus. Focus
         // moves inside the app only; the app is not activated or raised.
+        // Editable areas, an editor's whole page included, are AXTextArea too. A
+        // write to a slider, a web area or static text leaves the focused field alone.
         if webkit_text {
             crate::input::ax_actions::with_confirmed_key_focus(
                 Some(element_ptr),
@@ -1547,6 +1552,23 @@ const NOT_APPLIED_REREADS: usize = 3;
 /// the accessibility write (LibreOffice Calc cells do) but did not apply it.
 fn write_not_applied(verified: Option<bool>, changed: Option<bool>) -> bool {
     verified == Some(false) && changed == Some(false)
+}
+
+/// The refusal for a WebKit field that never took the focus. A write would have
+/// gone to the field that holds it.
+fn focus_unconfirmed_result(element_index: usize) -> ToolResult {
+    let message = format!(
+        "set_value wrote nothing: element [{element_index}] did not take the keyboard focus, and \
+         this page would have put the value in the field that has it. Nothing changed."
+    );
+    ToolResult::error(message.clone()).with_structured(serde_json::json!({
+        "code": "set_value_unavailable",
+        "path": "ax",
+        "verified": false,
+        "effect": "refused",
+        "dispatched": false,
+        "message": message,
+    }))
 }
 
 /// The refusal for a write the app did not apply. Nothing changed, so a
@@ -3379,11 +3401,11 @@ mod tests {
 
     use super::{
         apply_surface_trust, apply_verification_label, blank_ax_value_terminal, calc_cell_record,
-        classify_write, commit_written_value, file_name_needs_rename, honest_verdict,
-        is_file_name_cell, is_get_info_name_field, judge_commit, keystrokes_for_host,
-        needs_clear_first, not_applied_result, refused_keystroke_plan, text_field_host,
-        write_not_applied, write_plan, FieldSettle, SetValueOutcome, TextFieldHost, WritePlan,
-        FIELD_QUIET, GET_INFO_RENAME_ROUTE, LIST_RENAME_ROUTE,
+        classify_write, commit_written_value, file_name_needs_rename, focus_unconfirmed_result,
+        honest_verdict, is_file_name_cell, is_get_info_name_field, judge_commit,
+        keystrokes_for_host, needs_clear_first, not_applied_result, refused_keystroke_plan,
+        text_field_host, write_not_applied, write_plan, FieldSettle, SetValueOutcome,
+        TextFieldHost, WritePlan, FIELD_QUIET, GET_INFO_RENAME_ROUTE, LIST_RENAME_ROUTE,
     };
     use cua_driver_contract::ActionCommit;
     use std::time::Duration;
@@ -3617,6 +3639,17 @@ mod tests {
         let data = refusal.structured_content.unwrap();
         assert_eq!(data["code"], "write_not_applied");
         assert_eq!(data["effect"], "not_applied");
+    }
+
+    #[test]
+    fn unconfirmed_focus_says_nothing_was_written() {
+        let refusal = focus_unconfirmed_result(7);
+        assert_eq!(refusal.is_error, Some(true));
+        let data = refusal.structured_content.unwrap();
+        assert_eq!(data["code"], "set_value_unavailable");
+        assert_eq!(data["effect"], "refused");
+        let message = data["message"].as_str().unwrap();
+        assert!(message.contains("element [7]") && message.contains("wrote nothing"));
     }
 
     #[test]
