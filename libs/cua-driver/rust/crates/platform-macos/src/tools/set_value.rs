@@ -2284,7 +2284,13 @@ fn run_type_select(
     for &key in keys {
         let earlier = (!settle.is_zero()).then(&mut shown);
         if press(key).is_err() {
-            return Err(TypeSelectMiss::NotChosen { shown: shown() });
+            // A key before this one may have chosen the item only now.
+            let shown = shown();
+            return if shows_item(&shown, wanted) {
+                Ok(shown)
+            } else {
+                Err(TypeSelectMiss::NotChosen { shown })
+            };
         }
         let Some(earlier) = earlier else { continue };
         let handled = std::time::Instant::now() + settle;
@@ -3076,6 +3082,29 @@ mod type_select_tests {
         assert_eq!(typed, "N");
         let (result, typed) = choose_in_a_page_that_moves_the_focus("New York");
         assert_eq!((result, typed), (Ok("New York".into()), "N".into()));
+    }
+
+    #[test]
+    fn an_item_that_shows_only_after_the_focus_moved_is_chosen() {
+        // The page handles the first key after its settle time, then focuses
+        // another field, so the second key is refused.
+        let refused = Cell::new(false);
+        let typed = Cell::new(0);
+        let result = type_select_or_put_back(
+            "Choose",
+            "New York",
+            |_| {
+                refused.set(typed.replace(typed.get() + 1) > 0);
+                anyhow::ensure!(!refused.get(), "focus moved");
+                Ok(())
+            },
+            || if refused.get() { "New York" } else { "Choose" }.to_owned(),
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            Duration::from_millis(30),
+        );
+        assert_eq!(result, Ok("New York".into()));
+        assert_eq!(typed.get(), 2);
     }
 
     #[test]
