@@ -14,6 +14,11 @@ Run these focused cells at the candidate commit.
 - `macos-appkit-cached-click-identity-ax-foreground` must still return
   `stale_element_token` when a button changes identity.
 
+In a WKWebView app that is not Safari, open a page with a `<select>` of Choose, New York
+and New Jersey, and cover its window with another app's. `set_value` New Jersey must fail
+with `popup_chose_another_item`, `chose_instead` New York and `put_back` true, and the page
+must show Choose again. `set_value` New York must select it.
+
 In Safari and Chrome open this local page in the guest. Both controls have
 the same accessible name and 48 options. The output records change events.
 The link changes the URL fragment if pressed.

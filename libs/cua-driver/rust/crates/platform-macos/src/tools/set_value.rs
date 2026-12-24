@@ -408,6 +408,20 @@ impl Tool for SetValueTool {
                     {
                         data["type_select"] = serde_json::json!(code);
                     }
+                    if let Some((chosen, put_back)) = &refused.chose_instead {
+                        let mut data = result.structured_content.take().unwrap_or_default();
+                        data["effect"] = serde_json::json!("partial");
+                        data["reason"] = serde_json::json!("popup_chose_another_item");
+                        data["chose_instead"] = serde_json::json!(chosen);
+                        data["put_back"] = serde_json::json!(put_back);
+                        result = ToolResult::error(chose_instead_message(
+                            &value_for_refusal,
+                            chosen,
+                            *put_back,
+                            &refused.current,
+                        ))
+                        .with_structured(data);
+                    }
                     result
                 }
                 None => ToolResult::error(format!("set_value failed: {e}")),
@@ -2124,6 +2138,9 @@ struct PopupMenuWouldRaise {
     current: String,
     /// Why choosing the item by typing its title did not work, when tried.
     type_select: Option<&'static str>,
+    /// The other item that typing chose. `current` is what the popup shows
+    /// after its earlier item was typed back.
+    chose_instead: Option<(String, bool)>,
 }
 
 impl std::fmt::Display for PopupMenuWouldRaise {
@@ -2225,6 +2242,9 @@ enum TypeSelectMiss {
     /// Keys were typed but the popup does not show the item. `shown` is what
     /// it shows afterwards.
     NotChosen { shown: String },
+    /// The keys chose another item, and the earlier one was typed back.
+    /// `put_back` is whether the popup shows it again.
+    OtherItem { chosen: String, put_back: bool },
 }
 
 impl TypeSelectMiss {
@@ -2236,6 +2256,7 @@ impl TypeSelectMiss {
             Self::ActivationShowedWindows => "activation_showed_windows",
             Self::NotFocused => "popup_not_focused",
             Self::NotChosen { .. } => "item_not_chosen",
+            Self::OtherItem { .. } => "chose_another_item",
         }
     }
 }
@@ -2269,6 +2290,43 @@ fn run_type_select(
         }
         std::thread::sleep(poll);
     }
+}
+
+/// [`run_type_select`], typing the popup's earlier item `before` back when the
+/// keys chose another one. Only a title's first word is typed, so "New Jersey"
+/// chooses "New York" in a list that has it first.
+fn type_select_or_put_back(
+    before: &str,
+    wanted: &str,
+    mut press: impl FnMut(char) -> anyhow::Result<()>,
+    mut shown: impl FnMut() -> String,
+    commit: std::time::Duration,
+    poll: std::time::Duration,
+) -> Result<String, TypeSelectMiss> {
+    let keys = type_select_keys(wanted);
+    let missed = run_type_select(wanted, &keys, &mut press, &mut shown, commit, poll);
+    match missed {
+        Err(TypeSelectMiss::NotChosen { shown: chosen }) if !shows_item(&chosen, before) => {
+            let keys = type_select_keys(before);
+            let put_back =
+                run_type_select(before, &keys, &mut press, &mut shown, commit, poll).is_ok();
+            Err(TypeSelectMiss::OtherItem { chosen, put_back })
+        }
+        result => result,
+    }
+}
+
+/// What `set_value` says when typing `wanted` chose another item.
+fn chose_instead_message(wanted: &str, chosen: &str, put_back: bool, current: &str) -> String {
+    let now = if put_back {
+        format!("The popup shows \"{current}\" again, but the app may have seen both changes.")
+    } else {
+        format!("The popup was changed and now shows \"{current}\".")
+    };
+    format!(
+        "\"{wanted}\" was not chosen: typing its first word chose \"{chosen}\". {now} Choosing it \
+         needs the menu open, which would raise this window above the user's."
+    )
 }
 
 /// How long an app may take to handle the in-app activation records before it
@@ -2442,7 +2500,8 @@ fn select_appkit_popup_by_type_select(
     let wanted = value.trim();
     // An AppKit popup reports no AXTitle; name it by its label.
     let element_title = super::menu_raise::label(popup);
-    if shows_item(&popup_shown_value(popup), wanted) {
+    let before = popup_shown_value(popup);
+    if shows_item(&before, wanted) {
         return Ok(PopupChoice {
             detail: format!(
                 "✅ '{wanted}' is already selected in AXPopUpButton [{element_index}] \
@@ -2453,8 +2512,7 @@ fn select_appkit_popup_by_type_select(
             route: None,
         });
     }
-    let keys = type_select_keys(wanted);
-    if keys.is_empty() {
+    if type_select_keys(wanted).is_empty() {
         return Err(TypeSelectMiss::NoKeys);
     }
     // AppKit applies type-select only in an app it counts as active. One that
@@ -2512,9 +2570,9 @@ fn select_appkit_popup_by_type_select(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let result = run_type_select(
+    let result = type_select_or_put_back(
+        &before,
         wanted,
-        &keys,
         |key| press_type_select_key(pid, key),
         || popup_shown_value(popup),
         TYPE_SELECT_COMMIT,
@@ -2683,6 +2741,12 @@ fn select_popup_option(
                             title: super::menu_raise::label(element),
                             current: popup_shown_value(element),
                             type_select: Some(miss.code()),
+                            chose_instead: match miss {
+                                TypeSelectMiss::OtherItem { chosen, put_back } => {
+                                    Some((chosen, put_back))
+                                }
+                                _ => None,
+                            },
                         }));
                     }
                 }
@@ -2692,6 +2756,7 @@ fn select_popup_option(
                 title: super::menu_raise::label(element),
                 current: popup_shown_value(element),
                 type_select: None,
+                chose_instead: None,
             }));
         }
         let closed_titles = if already_open {
@@ -2806,7 +2871,10 @@ fn select_popup_option(
 
 #[cfg(test)]
 mod type_select_tests {
-    use super::{run_type_select, type_select_keys, TypeSelectMiss};
+    use super::{
+        chose_instead_message, run_type_select, type_select_keys, type_select_or_put_back,
+        TypeSelectMiss,
+    };
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
 
@@ -2818,6 +2886,7 @@ mod type_select_tests {
         items: Vec<&'static str>,
         shown: RefCell<String>,
         typed: RefCell<String>,
+        paused: Cell<bool>,
         active: bool,
     }
 
@@ -2827,16 +2896,21 @@ mod type_select_tests {
                 items: items.to_vec(),
                 shown: RefCell::new(shown.into()),
                 typed: RefCell::new(String::new()),
+                paused: Cell::new(false),
                 active,
             }
         }
 
         fn press(&self, key: char) -> anyhow::Result<()> {
+            if self.paused.take() {
+                self.typed.borrow_mut().clear();
+            }
             self.typed.borrow_mut().push(key);
             Ok(())
         }
 
         fn read(&self) -> String {
+            self.paused.set(true);
             let typed = self.typed.borrow().to_lowercase();
             if self.active && !typed.is_empty() {
                 if let Some(item) = self
@@ -2852,9 +2926,10 @@ mod type_select_tests {
     }
 
     fn choose(popup: &FakePopup, wanted: &str) -> Result<String, TypeSelectMiss> {
-        run_type_select(
+        let before = popup.shown.borrow().clone();
+        type_select_or_put_back(
+            &before,
             wanted,
-            &type_select_keys(wanted),
             |key| popup.press(key),
             || popup.read(),
             Duration::from_millis(30),
@@ -2906,14 +2981,35 @@ mod type_select_tests {
 
     #[test]
     fn a_title_whose_first_word_names_another_item_is_not_chosen() {
-        // "High" is a prefix of "High priority" and comes first: the popup
-        // shows "High", which is not what was asked for.
-        let popup = FakePopup::new(&["Low", "High", "High priority"], "Low", true);
+        // "New" also starts "New York", which comes first: the popup shows
+        // it, so the earlier item is typed back.
+        let popup = FakePopup::new(&["Choose", "New York", "New Jersey"], "Choose", true);
         assert_eq!(
-            choose(&popup, "High priority"),
-            Err(TypeSelectMiss::NotChosen {
-                shown: "High".into()
+            choose(&popup, "New Jersey"),
+            Err(TypeSelectMiss::OtherItem {
+                chosen: "New York".into(),
+                put_back: true
             })
+        );
+        assert_eq!(popup.read(), "Choose");
+    }
+
+    #[test]
+    fn an_earlier_item_that_cannot_be_typed_back_is_reported() {
+        let popup = FakePopup::new(&["New York", "Old Town", "Old Mill"], "Old Mill", true);
+        assert_eq!(
+            choose(&popup, "New Jersey"),
+            Err(TypeSelectMiss::OtherItem {
+                chosen: "New York".into(),
+                put_back: false
+            })
+        );
+        let shown = popup.read();
+        assert_eq!(shown, "Old Town");
+        let message = chose_instead_message("New Jersey", "New York", false, &shown);
+        assert!(
+            message.contains("was changed and now shows \"Old Town\""),
+            "{message}"
         );
     }
 
