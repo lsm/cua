@@ -17,7 +17,9 @@ Run these focused cells at the candidate commit.
 In a WKWebView app that is not Safari, open a page with a `<select>` of Choose, New York
 and New Jersey, and cover its window with another app's. `set_value` New Jersey must fail
 with `popup_chose_another_item`, `chose_instead` New York and `put_back` true, and the page
-must show Choose again. `set_value` New York must select it.
+must show Choose again. `set_value` New York must select it. Repeat with a page whose
+`change` handler focuses a text field: that field must stay empty, `put_back` is false for
+New Jersey, and New York is still selected.
 
 In Safari and Chrome open this local page in the guest. Both controls have
 the same accessible name and 48 options. The output records change events.
