@@ -2644,7 +2644,7 @@ fn webkit_background_paste_runs_the_edit_menu_item() {
 #[test]
 #[ignore]
 fn webkit_set_value_writes_only_the_addressed_field() {
-    let fields = [("keyboard-input", "first"), ("txt-input", "second")];
+    let fields = [("keyboard-input", "first"), ("txt-input", "2015550123")];
     let mut failure = None;
     for spec in host_specs()
         .into_iter()

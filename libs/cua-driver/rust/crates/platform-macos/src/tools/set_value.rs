@@ -1310,11 +1310,14 @@ fn set_value_blocking(
         // direct writes are rejected (SwiftUI AXSlider rejects every AXValue
         // write with -25200 yet exposes a readable AXValue + increment/decrement
         // actions).
-        let numeric_target = value.trim().parse::<f64>().ok();
+        let webkit_text = webkit_field && super::click::is_text_entry_role(&role);
+        // WebKit accepts a number for a text field and leaves the field as it was,
+        // so digits go there as text.
+        let numeric_target = value.trim().parse::<f64>().ok().filter(|_| !webkit_text);
         // WebKit applies a text field's AXValue write to whichever field the page
         // has focused, so write only once this field holds the focus. Focus
         // moves inside the app only; the app is not activated or raised.
-        if webkit_field && super::click::is_text_entry_role(&role) {
+        if webkit_text {
             crate::input::ax_actions::with_confirmed_key_focus(
                 Some(element_ptr),
                 crate::input::ax_actions::focus_element,
