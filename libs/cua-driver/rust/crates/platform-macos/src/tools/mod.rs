@@ -14,6 +14,7 @@ mod cursor_tools;
 pub(crate) mod desktop_pointer_guard;
 mod double_click;
 mod drag;
+mod epic_input;
 mod get_config;
 mod get_cursor_position;
 mod get_desktop_state;

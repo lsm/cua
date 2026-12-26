@@ -224,11 +224,15 @@ impl Tool for TypeTextTool {
         };
         let delay_ms = args.u64_or("delay_ms", DEFAULT_DELAY_MS);
         let delivery_mode = super::DeliveryMode::parse(args.opt_str("delivery_mode").as_deref());
-        if let Some(error) = key_forwarder_delivery_error(
-            crate::input::keyboard::key_forwarder_for_pid(pid),
-            delivery_mode.is_foreground(),
-            window_id,
-        ) {
+        let launcher_hid =
+            match super::epic_input::requires_hid(pid, delivery_mode.is_foreground(), window_id) {
+                Ok(required) => required,
+                Err(error) => return error,
+            };
+        let forwarder = crate::input::keyboard::key_forwarder_for_pid(pid);
+        if let Some(error) =
+            key_forwarder_delivery_error(forwarder, delivery_mode.is_foreground(), window_id)
+        {
             return error;
         }
 
@@ -430,6 +434,7 @@ impl Tool for TypeTextTool {
                             window_id,
                             keyboard_policy: blocking_policy,
                             explicit_target: element_ptr.is_some() || used_pixel_focus,
+                            physical_hid: launcher_hid || forwarder.is_some(),
                             key_window_confirmed: false,
                             prompt,
                             under_lock,
@@ -1732,6 +1737,7 @@ struct KeyboardRoute {
     /// call. An app that is not active reports no focused element even then
     /// (LibreOffice), so a missing focus is not a reason to refuse.
     key_window_confirmed: bool,
+    physical_hid: bool,
     /// Whether keys may reach an OS security or consent prompt.
     prompt: PromptInput,
     /// The session is locked and the caller passed `locked_input`: the keys go
@@ -1869,6 +1875,7 @@ fn type_text_in_key_window(
         keyboard_policy,
         explicit_target,
         key_window_confirmed,
+        physical_hid,
         prompt,
         under_lock: _,
     } = route;
@@ -1901,9 +1908,8 @@ fn type_text_in_key_window(
 
     // --- Foreground rung: explicit agent request (skip AX/background ladder). ---
     if delivery_mode.is_foreground() {
-        let key_forwarder_target = crate::input::keyboard::key_forwarder_for_pid(pid).is_some();
         if let Some(refusal) = synthesis_preflight(
-            if key_forwarder_target {
+            if physical_hid {
                 TextDeliveryRoute::PhysicalSynthesis
             } else {
                 TextDeliveryRoute::UnicodeSynthesis
@@ -1975,7 +1981,7 @@ fn type_text_in_key_window(
             )
         };
         let ((verified, delivered_chars), fronted) = match window_id {
-            Some(wid) if key_forwarder_target => {
+            Some(wid) if physical_hid => {
                 // Screen Sharing and the iOS Simulator forward physical HID
                 // transitions to the guest. PID-routed Unicode events all
                 // carry keycode 0 (the A key), so a guest sees "aaaa";
@@ -3151,6 +3157,7 @@ mod tests {
                 window_id: Some(7),
                 keyboard_policy: BackgroundKeyboardPolicy::SemanticOnly(refusal.clone()),
                 explicit_target: false,
+                physical_hid: false,
                 key_window_confirmed: false,
                 prompt: PromptInput::Refuse,
                 under_lock: false,
@@ -3177,6 +3184,7 @@ mod tests {
                 window_id: Some(7),
                 keyboard_policy: BackgroundKeyboardPolicy::Allowed,
                 explicit_target: false,
+                physical_hid: false,
                 key_window_confirmed: false,
                 prompt: PromptInput::Refuse,
                 under_lock: false,
@@ -3223,6 +3231,7 @@ mod tests {
                 window_id: None,
                 keyboard_policy: BackgroundKeyboardPolicy::Allowed,
                 explicit_target: false,
+                physical_hid: false,
                 key_window_confirmed: false,
                 prompt: PromptInput::Refuse,
                 under_lock: false,
