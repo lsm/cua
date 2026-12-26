@@ -14,7 +14,10 @@ submit the form or interact with a challenge.
 3. Repeat each action once with explicit foreground delivery. Check for a caret,
    exactly one period, then a focus change. Check the scratch document stays
    empty and its app regains focus. Repeat Tab with pixel focus on the field.
-4. Omit the window ID on a PID-only foreground request. Require refusal without
+4. Check the same refusal for a pixel `right_click` and a Shift+Tab `hotkey`.
+   In foreground, verify the context menu appears, dismiss it with Escape,
+   then verify Shift+Tab moves focus backward.
+5. Omit the window ID on a PID-only foreground request. Require refusal without
    input. Confirm an ordinary browser still accepts background input.
 
 Record receipts and observable changes separately. A dispatch receipt alone
