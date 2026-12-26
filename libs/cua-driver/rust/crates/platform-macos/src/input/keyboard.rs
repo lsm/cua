@@ -672,6 +672,16 @@ pub fn type_text_global(
     Ok(())
 }
 
+// Choose once before posting so a Unicode fallback cannot repeat a prefix.
+pub(crate) fn can_type_physical_text(text: &str) -> bool {
+    physical_text_matches_layout(text, current_layout().as_deref())
+}
+
+fn physical_text_matches_layout(text: &str, layout: Option<&KeyLayout>) -> bool {
+    text.chars()
+        .all(|ch| matches!(plan_char_keys(ch, layout), CharKeys::Key { .. }))
+}
+
 /// Type ASCII text through the global HID queue as physical US-keyboard
 /// transitions.
 ///
@@ -696,7 +706,7 @@ pub fn type_text_physical_global(
     for events in event_groups {
         let native_events = events
             .iter()
-            .map(|event| create_bare_keyboard_event(event.key_code, event.key_down))
+            .map(physical_text_event)
             .collect::<anyhow::Result<Vec<_>>>()?;
         post_chord(&native_events)?;
         let extra = std::time::Duration::from_millis(inter_char_delay_ms).saturating_sub(key_gap());
@@ -834,6 +844,16 @@ enum PhysicalEventType {
     KeyDown,
     KeyUp,
     FlagsChanged,
+}
+
+fn physical_text_event(event: &PhysicalTextEvent) -> anyhow::Result<CGEvent> {
+    let native = create_bare_keyboard_event(event.key_code, event.key_down)?;
+    native.set_flags(if event.shift {
+        CGEventFlags::CGEventFlagShift
+    } else {
+        CGEventFlags::CGEventFlagNull
+    });
+    Ok(native)
 }
 
 fn physical_text_events(ch: char) -> anyhow::Result<Vec<PhysicalTextEvent>> {
@@ -1741,6 +1761,23 @@ mod tests {
     }
 
     #[test]
+    fn physical_text_carries_shift_through_base_key_release() {
+        for ch in ['A', '!'] {
+            let flags: Vec<_> = physical_text_events(ch)
+                .unwrap()
+                .iter()
+                .map(|event| {
+                    physical_text_event(event)
+                        .unwrap()
+                        .get_flags()
+                        .contains(CGEventFlags::CGEventFlagShift)
+                })
+                .collect();
+            assert_eq!(flags, [true, true, true, false]);
+        }
+    }
+
+    #[test]
     fn physical_text_rejects_characters_without_a_lossless_keycode() {
         let error = physical_text_events('🙂').unwrap_err().to_string();
         assert!(error.contains("U+1F642"), "{error}");
@@ -2018,6 +2055,14 @@ mod bench {
             }
         }
         KeyLayout::new(plain, Vec::new(), Vec::new()).with_shifted(shifted)
+    }
+
+    #[test]
+    fn mixed_text_uses_unicode_before_any_physical_prefix() {
+        let layout = us_layout();
+        assert!(physical_text_matches_layout("A!a", Some(&layout)));
+        assert!(!physical_text_matches_layout("Aé!", Some(&layout)));
+        assert!(!physical_text_matches_layout("A!", None));
     }
 
     #[test]

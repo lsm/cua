@@ -29,6 +29,8 @@ Use only disposable desktops. Stop before any irreversible action.
 - On macOS, run `.cursor/skills/verify-cua-driver/scripts/verify-macos.sh doctor`
   before selecting a guest cell from the [Lume guide](../../../.cursor/skills/verify-cua-driver/macos-lume.md).
   If the guest is unavailable, leave that lane unverified.
+  For app-specific input, record pre-dispatch refusals separately from the
+  visible effects of an explicit foreground retry.
 
 Report the revision, entry point, observed effect, evidence location and
 cleanup result. Name blocked or skipped lanes and why. A successful doctor

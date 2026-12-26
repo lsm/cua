@@ -271,6 +271,10 @@ impl Tool for HotkeyTool {
 
         let element_ptr = element_guard.as_ref().map(|guard| guard.as_ptr());
 
+        let launcher_hid = match super::epic_input::requires_hid(pid, fg, window_id) {
+            Ok(required) => required,
+            Err(error) => return error,
+        };
         let screen_sharing_target = crate::input::keyboard::is_screen_sharing_pid(pid);
         if let Some(error) = screen_sharing_modifier_delivery_error(
             screen_sharing_target,
@@ -504,7 +508,7 @@ impl Tool for HotkeyTool {
                                 pid as libc::pid_t,
                                 wid,
                                 || {
-                                    if screen_sharing_target {
+                                    if screen_sharing_target || launcher_hid {
                                         crate::input::keyboard::press_key_bare_global(
                                             prompt, pid, &key, &m,
                                         )

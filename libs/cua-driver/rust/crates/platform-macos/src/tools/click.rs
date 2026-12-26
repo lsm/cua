@@ -1546,6 +1546,12 @@ impl ClickTool {
                 .with_structured(serde_json::json!({ "code": "invalid_arguments" }));
             }
 
+            if let Err(error) =
+                super::epic_input::requires_hid(pid, delivery_mode.is_foreground(), window_id)
+            {
+                return error;
+            }
+
             // debug_image_out: capture fresh screenshot, overlay crosshair BEFORE
             // any coordinate translation (so it shows received coords in the same
             // space the caller was reasoning in).
