@@ -434,7 +434,8 @@ impl Tool for TypeTextTool {
                             window_id,
                             keyboard_policy: blocking_policy,
                             explicit_target: element_ptr.is_some() || used_pixel_focus,
-                            physical_hid: launcher_hid || forwarder.is_some(),
+                            launcher_hid,
+                            physical_hid: forwarder.is_some(),
                             key_window_confirmed: false,
                             prompt,
                             under_lock,
@@ -1737,6 +1738,7 @@ struct KeyboardRoute {
     /// call. An app that is not active reports no focused element even then
     /// (LibreOffice), so a missing focus is not a reason to refuse.
     key_window_confirmed: bool,
+    launcher_hid: bool,
     physical_hid: bool,
     /// Whether keys may reach an OS security or consent prompt.
     prompt: PromptInput,
@@ -1875,6 +1877,7 @@ fn type_text_in_key_window(
         keyboard_policy,
         explicit_target,
         key_window_confirmed,
+        launcher_hid,
         physical_hid,
         prompt,
         under_lock: _,
@@ -1908,6 +1911,8 @@ fn type_text_in_key_window(
 
     // --- Foreground rung: explicit agent request (skip AX/background ladder). ---
     if delivery_mode.is_foreground() {
+        let physical_hid =
+            physical_hid || (launcher_hid && crate::input::keyboard::can_type_physical_text(text));
         if let Some(refusal) = synthesis_preflight(
             if physical_hid {
                 TextDeliveryRoute::PhysicalSynthesis
@@ -1981,7 +1986,7 @@ fn type_text_in_key_window(
             )
         };
         let ((verified, delivered_chars), fronted) = match window_id {
-            Some(wid) if physical_hid => {
+            Some(wid) if launcher_hid || physical_hid => {
                 // Screen Sharing and the iOS Simulator forward physical HID
                 // transitions to the guest. PID-routed Unicode events all
                 // carry keycode 0 (the A key), so a guest sees "aaaa";
@@ -1993,7 +1998,15 @@ fn type_text_in_key_window(
                     pid as libc::pid_t,
                     wid,
                     || prepare_key_target(element_ptr_and_idx),
-                    || crate::input::keyboard::type_text_physical_global(prompt, text, delay_ms),
+                    || {
+                        if physical_hid {
+                            crate::input::keyboard::type_text_physical_global(
+                                prompt, text, delay_ms,
+                            )
+                        } else {
+                            crate::input::keyboard::type_text_global(prompt, text, delay_ms)
+                        }
+                    },
                 )?;
                 ((false, None), true)
             }
@@ -3157,6 +3170,7 @@ mod tests {
                 window_id: Some(7),
                 keyboard_policy: BackgroundKeyboardPolicy::SemanticOnly(refusal.clone()),
                 explicit_target: false,
+                launcher_hid: false,
                 physical_hid: false,
                 key_window_confirmed: false,
                 prompt: PromptInput::Refuse,
@@ -3184,6 +3198,7 @@ mod tests {
                 window_id: Some(7),
                 keyboard_policy: BackgroundKeyboardPolicy::Allowed,
                 explicit_target: false,
+                launcher_hid: false,
                 physical_hid: false,
                 key_window_confirmed: false,
                 prompt: PromptInput::Refuse,
@@ -3231,6 +3246,7 @@ mod tests {
                 window_id: None,
                 keyboard_policy: BackgroundKeyboardPolicy::Allowed,
                 explicit_target: false,
+                launcher_hid: false,
                 physical_hid: false,
                 key_window_confirmed: false,
                 prompt: PromptInput::Refuse,

@@ -14,6 +14,8 @@ submit the form or interact with a challenge.
 3. Repeat each action once with explicit foreground delivery. Check for a caret,
    exactly one period, then a focus change. Check the scratch document stays
    empty and its app regains focus. Repeat Tab with pixel focus on the field.
+   In separate empty fields or fresh sessions, repeat with `A!a` and `Aé!`.
+   Check exact case, punctuation and accent with no repeated prefix.
 4. Check the same refusal for a pixel `right_click` and a Shift+Tab `hotkey`.
    In foreground, verify the context menu appears, dismiss it with Escape,
    then verify Shift+Tab moves focus backward.
