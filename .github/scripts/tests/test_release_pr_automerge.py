@@ -325,12 +325,14 @@ class DriverCadence(unittest.TestCase):
         self.assertFalse(alerts(late, green="2026-11-05T17:15:00Z", auto=self.armed))
         self.assertTrue(alerts(late + dt.timedelta(hours=1), green="2026-11-05T17:15:00Z", auto=self.armed))
 
-    def test_workflow_sweeps_twice_in_window_and_honors_label_events(self):
+    def test_fork_keeps_sweeps_unscheduled_and_honors_label_events(self):
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/release-pr-auto-merge.yml").read_text())
         triggers = workflow[True]
-        self.assertEqual([s["cron"] for s in triggers["schedule"]], ["17,47 0-15,17-23 * * *", "0,50 16 * * *"])
+        self.assertNotIn("schedule", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        self.assertIn("github.repository == 'trycua/cua'", workflow["jobs"]["auto-merge"]["if"])
         self.assertTrue({"labeled", "unlabeled", "synchronize"} <= set(triggers["pull_request"]["types"]))
         step = workflow["jobs"]["auto-merge"]["steps"][-1]["run"]
         self.assertIn('args+=(--pr "$PR_NUMBER")', step)
