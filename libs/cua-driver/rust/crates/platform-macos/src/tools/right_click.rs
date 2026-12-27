@@ -188,6 +188,11 @@ impl Tool for RightClickTool {
         }
 
         // ── Pixel path ───────────────────────────────────────────────────────
+        if let Err(error) =
+            super::epic_input::requires_hid(pid, delivery_mode.is_foreground(), window_id)
+        {
+            return error;
+        }
         let (mut cx, mut cy) = (x.unwrap(), y.unwrap());
         // Scale back from downscaled-image space to native pixels when needed.
         let ratio = match super::screenshot_scale(&self.state, &args, pid, window_id) {

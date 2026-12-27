@@ -460,6 +460,10 @@ impl Tool for PressKeyTool {
             );
         }
 
+        let launcher_hid = match super::epic_input::requires_hid(pid, fg, window_id) {
+            Ok(required) => required,
+            Err(error) => return error,
+        };
         let pre_focus_ptr: Option<usize> = pre_focus_guard.as_ref().map(|g| g.as_ptr());
 
         // An arrow, Space or Return on a closed popup button opens its menu,
@@ -665,8 +669,9 @@ impl Tool for PressKeyTool {
                     // authentication envelope reach NSMenu, but Chromium/Electron may
                     // silently discard them even while frontmost; the guarded HID route
                     // is accepted by both. Skipped when px-focus already handled the
-                    // target-specific foreground transition.
-                    if fg && !px_focus {
+                    // target-specific foreground transition, except for the launcher:
+                    // its focus click restores the prior app before the key.
+                    if fg && (!px_focus || launcher_hid) {
                         crate::focus_arbiter::note_intentional();
                         let wid = window_id.ok_or_else(|| {
                             anyhow::anyhow!(
