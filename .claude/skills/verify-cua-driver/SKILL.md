@@ -89,3 +89,6 @@ changes so both skill entry points use the same commands.
 For Safari select rows, follow the [Safari native select journey](../../../.cursor/skills/verify-cua-driver/journeys/safari-native-select.md).
 
 For `launch_app` in a build-bound embedded driver, follow the [embedded launch journey](journeys/embedded-launch-app.md).
+
+For Epic Games Launcher, follow the [input journey](journeys/epic-input.md).
+Record pre-dispatch refusals separately from visible foreground retry effects.
