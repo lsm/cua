@@ -1162,7 +1162,11 @@ pub(crate) fn retain_ax_reachable_with(
 pub(crate) fn retain_ax_reachable(windows: &mut Vec<WindowInfo>, current_space_id: Option<u64>) {
     if current_space_id.is_some() {
         let locked = crate::session::screen_locked();
-        retain_ax_reachable_with(windows, locked, crate::ax::bindings::ax_window_ids_of_pid);
+        retain_ax_reachable_with(windows, locked, |pid| {
+            let ids = crate::ax::bindings::ax_window_ids_of_pid(pid);
+            // The screen can lock during the reads, and the list is then empty.
+            ids.filter(|_| locked || !crate::session::screen_locked())
+        });
     }
 }
 
