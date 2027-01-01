@@ -1116,11 +1116,16 @@ fn get_bounds_num(
 /// AppKit-internal helper (issue #4525), or a closed window WindowServer still
 /// lists. A closed window can keep its title and its place on the current
 /// Space. A minimized or hidden window there stays listed in Accessibility. A
-/// window on another Space does not, so it never qualifies.
-fn may_be_ax_less(window: &WindowInfo) -> bool {
+/// window on another Space does not, so it never qualifies. Behind the lock
+/// screen every app lists no windows, so only the helper shape qualifies.
+fn may_be_ax_less(window: &WindowInfo, locked: bool) -> bool {
+    let spaceless = window.space_ids.as_ref().is_none_or(Vec::is_empty);
     !window.is_on_screen
-        && (window.space_ids.as_ref().is_none_or(Vec::is_empty)
-            || window.on_current_space == Some(true))
+        && if locked {
+            spaceless && window.title.trim().is_empty()
+        } else {
+            spaceless || window.on_current_space == Some(true)
+        }
 }
 
 /// Drop the windows [`may_be_ax_less`] doubts and `pid`'s Accessibility tree
@@ -1131,12 +1136,13 @@ fn may_be_ax_less(window: &WindowInfo) -> bool {
 /// window of that pid is kept: an unreadable AX list proves nothing.
 pub(crate) fn retain_ax_reachable_with(
     windows: &mut Vec<WindowInfo>,
+    locked: bool,
     mut ax_window_ids: impl FnMut(i32) -> Option<std::collections::HashSet<u32>>,
 ) {
     let mut by_pid: std::collections::HashMap<i32, Option<std::collections::HashSet<u32>>> =
         std::collections::HashMap::new();
     windows.retain(|window| {
-        if !may_be_ax_less(window) {
+        if !may_be_ax_less(window, locked) {
             return true;
         }
         by_pid
@@ -1155,7 +1161,8 @@ pub(crate) fn retain_ax_reachable_with(
 /// indistinguishable from a helper.
 pub(crate) fn retain_ax_reachable(windows: &mut Vec<WindowInfo>, current_space_id: Option<u64>) {
     if current_space_id.is_some() {
-        retain_ax_reachable_with(windows, crate::ax::bindings::ax_window_ids_of_pid);
+        let locked = crate::session::screen_locked();
+        retain_ax_reachable_with(windows, locked, crate::ax::bindings::ax_window_ids_of_pid);
     }
 }
 
@@ -2268,7 +2275,7 @@ mod tests {
         visible.title = "Untitled".into();
         let mut windows = vec![visible, helper(57, 3018), helper(55, 3018)];
         let mut asked = Vec::new();
-        retain_ax_reachable_with(&mut windows, |pid| {
+        retain_ax_reachable_with(&mut windows, false, |pid| {
             asked.push(pid);
             Some([58].into_iter().collect())
         });
@@ -2282,7 +2289,7 @@ mod tests {
     #[test]
     fn helper_shaped_windows_listed_in_ax_or_unreadable_are_kept() {
         let mut windows = vec![helper(57, 1), helper(70, 2)];
-        retain_ax_reachable_with(&mut windows, |pid| match pid {
+        retain_ax_reachable_with(&mut windows, false, |pid| match pid {
             1 => Some([57].into_iter().collect()),
             _ => None,
         });
@@ -2311,10 +2318,21 @@ mod tests {
             on_space(27, "Save"),
         ];
         // 25 is a live window and 27 a sheet: both stay in Accessibility.
-        retain_ax_reachable_with(&mut windows, |_| Some([25, 27].into_iter().collect()));
+        retain_ax_reachable_with(&mut windows, false, |_| {
+            Some([25, 27].into_iter().collect())
+        });
         assert_eq!(
             windows.iter().map(|w| w.window_id).collect::<Vec<_>>(),
             [25, 27]
+        );
+
+        // Behind the lock screen Accessibility lists nothing, so only the
+        // untitled helper goes.
+        let mut locked = vec![on_space(25, "Minimized"), on_space(23, ""), helper(30, 9)];
+        retain_ax_reachable_with(&mut locked, true, |_| Some(Default::default()));
+        assert_eq!(
+            locked.iter().map(|w| w.window_id).collect::<Vec<_>>(),
+            [25, 23]
         );
     }
 
@@ -2331,7 +2349,7 @@ mod tests {
             ..helper(3, 9)
         };
         let mut windows = vec![off_space, unresolved, on_screen];
-        retain_ax_reachable_with(&mut windows, |_| panic!("AX must not be read"));
+        retain_ax_reachable_with(&mut windows, false, |_| panic!("AX must not be read"));
         assert_eq!(windows.len(), 3);
     }
 
