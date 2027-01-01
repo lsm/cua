@@ -41,6 +41,8 @@ pub fn is_screen_sharing_pid(pid: i32) -> bool {
 pub enum KeyForwarder {
     ScreenSharing,
     IosSimulator,
+    /// Not a forwarder, but it can silently ignore events posted to its pid.
+    EpicLauncher,
 }
 
 impl KeyForwarder {
@@ -49,6 +51,12 @@ impl KeyForwarder {
         let (app, reason) = match self {
             Self::ScreenSharing => ("Screen Sharing", "SCREEN_SHARING_REQUIRES_FOREGROUND_HID"),
             Self::IosSimulator => ("the iOS Simulator", "IOS_SIMULATOR_REQUIRES_FOREGROUND_HID"),
+            Self::EpicLauncher => {
+                return Refusal::background(
+                    "Epic Games Launcher can ignore background events; it needs foreground input to an exact window",
+                )
+                .reason("launcher_requires_hid")
+            }
         };
         Refusal::background(format!(
             "{app} forwards physical keycodes, which background events do not carry"
@@ -65,6 +73,7 @@ fn key_forwarder_for_bundle_id(bundle_id: &str) -> Option<KeyForwarder> {
     match bundle_id {
         SCREEN_SHARING_BUNDLE_ID => Some(KeyForwarder::ScreenSharing),
         IOS_SIMULATOR_BUNDLE_ID => Some(KeyForwarder::IosSimulator),
+        "com.epicgames.EpicGamesLauncher" => Some(KeyForwarder::EpicLauncher),
         _ => None,
     }
 }
@@ -74,6 +83,11 @@ pub fn key_forwarder_for_pid(pid: i32) -> Option<KeyForwarder> {
     crate::apps::bundle_id_for_pid(pid)
         .as_deref()
         .and_then(key_forwarder_for_bundle_id)
+}
+
+/// Whether `pid` takes only real input in front.
+pub(crate) fn needs_real_input(pid: i32) -> bool {
+    key_forwarder_for_pid(pid) == Some(KeyForwarder::EpicLauncher)
 }
 
 /// Press and release a single key, delivered to `pid` without stealing focus.
@@ -516,7 +530,7 @@ pub fn type_text_physical_global(
     for events in event_groups {
         let native_events = events
             .iter()
-            .map(|event| create_bare_keyboard_event(event.key_code, event.key_down))
+            .map(physical_text_event)
             .collect::<anyhow::Result<Vec<_>>>()?;
         post_chord(&native_events)?;
         let extra = std::time::Duration::from_millis(inter_char_delay_ms).saturating_sub(key_gap());
@@ -646,6 +660,36 @@ enum PhysicalEventType {
     KeyDown,
     KeyUp,
     FlagsChanged,
+}
+
+fn physical_text_event(event: &PhysicalTextEvent) -> anyhow::Result<CGEvent> {
+    let native = create_bare_keyboard_event(event.key_code, event.key_down)?;
+    if event.shift {
+        native.set_flags(native.get_flags() | CGEventFlags::CGEventFlagShift);
+    }
+    Ok(native)
+}
+
+/// Whether physical US key positions type exactly `text` on the current layout.
+pub(crate) fn can_type_physical_text(text: &str) -> bool {
+    physical_text_matches_layout(text, current_layout().as_deref())
+}
+
+fn physical_text_matches_layout(text: &str, layout: Option<&KeyLayout>) -> bool {
+    text.chars().all(|ch| {
+        if control_key_for_char(ch).is_some() {
+            return true;
+        }
+        let (Some((code, shift)), Some(layout)) = (physical_key_for_char(ch), layout) else {
+            return false;
+        };
+        let keys = if shift {
+            &layout.shifted
+        } else {
+            &layout.plain
+        };
+        keys.contains(&(code, ch))
+    })
 }
 
 fn physical_text_events(ch: char) -> anyhow::Result<Vec<PhysicalTextEvent>> {
@@ -1040,9 +1084,16 @@ struct KeyLayout {
     plain: Vec<(u16, char)>,
     command: Vec<(u16, char)>,
     control: Vec<(u16, char)>,
+    /// With Shift held.
+    shifted: Vec<(u16, char)>,
 }
 
 impl KeyLayout {
+    fn with_shifted(mut self, shifted: Vec<(u16, char)>) -> Self {
+        self.shifted = shifted;
+        self
+    }
+
     /// Return and Tab type `^M` and `^I` with Control held: they are left out
     /// of the Control layer so `ctrl+m` presses the M key.
     fn new(plain: Vec<(u16, char)>, command: Vec<(u16, char)>, control: Vec<(u16, char)>) -> Self {
@@ -1059,6 +1110,7 @@ impl KeyLayout {
             plain,
             command,
             control,
+            shifted: Vec::new(),
         }
     }
 }
@@ -1255,6 +1307,7 @@ fn read_current_layout() -> Option<KeyLayout> {
     const NO_DEAD_KEYS: u32 = 1;
     // `cmdKey >> 8` and `controlKey >> 8`, the modifier states UCKeyTranslate takes.
     const COMMAND_STATE: u32 = 0x01;
+    const SHIFT_STATE: u32 = 0x02;
     const CONTROL_STATE: u32 = 0x10;
 
     unsafe {
@@ -1294,6 +1347,7 @@ fn read_current_layout() -> Option<KeyLayout> {
                     .collect()
             };
             KeyLayout::new(layer(0), layer(COMMAND_STATE), layer(CONTROL_STATE))
+                .with_shifted(layer(SHIFT_STATE))
         });
         CFRelease(source);
         layout
@@ -1531,6 +1585,40 @@ mod tests {
         assert_eq!(physical_key_for_char('!'), Some((18, true)));
         assert_eq!(physical_key_for_char('/'), Some((44, false)));
         assert_eq!(physical_key_for_char('?'), Some((44, true)));
+    }
+
+    #[test]
+    fn physical_text_carries_shift_through_base_key_release() {
+        for ch in ['A', '!'] {
+            let flags: Vec<_> = physical_text_events(ch)
+                .unwrap()
+                .iter()
+                .map(|event| {
+                    let flags = physical_text_event(event).unwrap().get_flags();
+                    flags.contains(CGEventFlags::CGEventFlagShift)
+                })
+                .collect();
+            assert_eq!(flags, [true, true, true, false]);
+        }
+    }
+
+    #[test]
+    fn mixed_text_uses_unicode_before_any_physical_prefix() {
+        let layout =
+            KeyLayout::new(vec![(0, 'a')], vec![], vec![]).with_shifted(vec![(0, 'A'), (18, '!')]);
+        assert!(physical_text_matches_layout("A!a\n", Some(&layout)));
+        assert!(!physical_text_matches_layout("A\u{e9}!", Some(&layout)));
+        assert!(!physical_text_matches_layout("A!", None));
+    }
+
+    #[test]
+    fn only_the_launcher_itself_needs_real_input() {
+        let of = key_forwarder_for_bundle_id;
+        assert_eq!(
+            of("com.epicgames.EpicGamesLauncher"),
+            Some(KeyForwarder::EpicLauncher)
+        );
+        assert_eq!(of("com.epicgames.EpicGamesLauncher.helper"), None);
     }
 
     #[test]

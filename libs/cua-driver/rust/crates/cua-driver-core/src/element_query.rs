@@ -377,6 +377,8 @@ mod tests {
             frame: None,
             parent_index: Some(0),
             in_web_content: None,
+            walk_order: None,
+            scroll_path: None,
         }
     }
 

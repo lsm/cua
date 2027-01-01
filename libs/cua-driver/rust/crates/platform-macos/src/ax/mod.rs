@@ -30,6 +30,7 @@ pub(crate) mod main_thread;
 pub(crate) mod menu_reads;
 pub(crate) mod popup_host;
 pub mod responsiveness;
+pub(crate) mod reveal_scroll;
 #[cfg(test)]
 mod row_tests;
 pub mod snapshot;

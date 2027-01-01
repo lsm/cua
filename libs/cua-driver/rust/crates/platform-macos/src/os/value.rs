@@ -27,6 +27,7 @@ use crate::{
         snapshot::RetainedElement,
     },
     document_edit::{self, DocumentEdited},
+    element_effect::is_text_entry_role,
     events::{AxNotices, AxSignal, AxWait},
     input::{
         ax_actions, keyboard,
@@ -366,6 +367,15 @@ pub(super) fn no_route(why: impl Into<std::borrow::Cow<'static, str>>) -> Refusa
     Refusal::new(RefusalCode::SetValueUnavailable, why)
 }
 
+/// A write would have gone to the field that holds the focus.
+fn focus_unconfirmed() -> Refusal {
+    no_route(
+        "the field did not take the keyboard focus, and this page would have put the value in the \
+         field that has it, so nothing was written",
+    )
+    .reason("target_focus_unconfirmed")
+}
+
 // ── File names ───────────────────────────────────────────────────────────────
 
 /// Whether `element` shows a file's name, and its path when Finder lists it. A write there reads
@@ -511,7 +521,7 @@ pub(super) struct Field {
     /// Accessibility shows a page's value whether or not the page took it.
     web: bool,
     /// A WebKit form field, which may take the write only once focused.
-    webkit: bool,
+    pub(super) webkit: bool,
 }
 
 /// The end of an edit session, watched from before the gesture that ends it.
@@ -712,6 +722,20 @@ impl Field {
             }
             self.read()
         };
+        // WebKit applies a text field's AXValue write to whichever field the page has focused, so
+        // write only once this one holds the focus, which moves inside the app only. A write to a
+        // slider or other control leaves the focused field alone.
+        let webkit_text = self.webkit && is_text_entry_role(&self.role);
+        if webkit_text {
+            ax_actions::with_confirmed_key_focus(
+                pid,
+                Some(self.element.as_ptr()),
+                ax_actions::focus_element,
+                |field| ax_actions::element_has_keyboard_focus(pid, field),
+                || Ok(()),
+            )
+            .map_err(|_| focus_unconfirmed())?;
+        }
         // Read first, so that an unchanged field is told apart from a write.
         let before = read();
         let wait = AxWait::arm(pid, &[AxSignal::ValueChanged]);
@@ -719,7 +743,8 @@ impl Field {
         // number.
         let holds_number = || unsafe { copy_bool_attr(element, "AXValue") }.is_some();
         let number = value.trim().parse::<f64>().ok();
-        let number = number.filter(|_| holds_number());
+        // WebKit accepts a number for a text field and leaves the field as it was.
+        let number = number.filter(|_| !webkit_text && holds_number());
         let numeric = number.is_some();
         let read_back = || {
             let after = read();
@@ -763,9 +788,9 @@ impl Field {
             .unwrap_or_else(read_back)
         };
         let mut seen = settle(read_back());
-        // WebKit fields ignore an AXValue write without the page's focus, which moves inside the
-        // app only.
+        // Other WebKit controls may ignore a write without the page's focus too.
         let focused_retry = self.webkit
+            && !webkit_text
             && !secure
             && write_not_applied(seen.1, seen.2)
             && unsafe {

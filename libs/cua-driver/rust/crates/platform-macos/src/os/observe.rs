@@ -30,6 +30,7 @@ use cua_driver_core::{
         NativeFacts, RawTree, Refusal, RefusalCode, Renderer, ShotRead, ShotRecorder, ShotRequest,
         TreeCount, TreeRows, TreeScope, TreeSource, TreeWalk, WindowFacts, WindowId, WindowTarget,
     },
+    walk_budget::WalkStop,
     walk_defaults::WalkLimits,
 };
 use std::{
@@ -165,6 +166,17 @@ pub(crate) fn walk(window: &Window, walk: &TreeWalk) -> RawTree<AxSnapshot> {
         },
     };
     let page = tree.nodes.iter().any(AXNode::is_page_content);
+    // An unresponsive app would hold this read for the messaging timeout.
+    if !tree.nodes.is_empty() && tree.walk.stop != Some(WalkStop::AppUnresponsive) {
+        let focused = focused_element_of_pid(pid);
+        let node = tree
+            .nodes
+            .iter_mut()
+            .find(|node| node.element.is_some() && node.element == focused);
+        if let Some(node) = node {
+            node.focused = true;
+        }
+    }
     if page {
         web_content_seen(pid);
     }
@@ -178,12 +190,12 @@ pub(crate) fn walk(window: &Window, walk: &TreeWalk) -> RawTree<AxSnapshot> {
             scope,
             launch_wait: Duration::from_millis(tree.launch_wait_ms),
         },
-        nodes: TreeRows::new(tree.nodes, AXNode::row, move |nodes| {
-            let focused = focused_element_of_pid(pid);
-            nodes
-                .iter()
-                .position(|node| node.element.is_some() && node.element == focused)
-        }),
+        nodes: TreeRows::placed(
+            tree.nodes,
+            AXNode::row,
+            |nodes| nodes.iter().find(|node| node.focused)?.element_index,
+            tree.web_areas.join("\n"),
+        ),
     }
 }
 

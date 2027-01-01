@@ -53,6 +53,19 @@ fn all_entry_points_use_the_same_snapshot_and_retire_it_together() {
 }
 
 #[test]
+fn a_located_token_needs_a_live_read_of_the_same_window() {
+    let cache = Observations::new();
+    let id = cache.publish(42, 7, Payload(vec![10, 20]));
+    let token = token_for(id, 1);
+    assert_eq!(cache.retained(42, 7, &token), Some(20));
+    assert_eq!(cache.retained(42, 8, &token), None);
+    assert_eq!(cache.retained(43, 7, &token), None);
+    assert_eq!(cache.retained(42, 7, &token_for(id, 2)), None);
+    cache.publish(42, 7, Payload(vec![10, 20]));
+    assert_eq!(cache.retained(42, 7, &token), None);
+}
+
+#[test]
 fn publish_then_resolve_returns_projection() {
     let cache = Observations::new();
     let id = cache.publish(42, 7, Payload(vec![10, 20, 30]));

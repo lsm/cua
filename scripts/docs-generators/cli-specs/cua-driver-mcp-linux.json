@@ -135,6 +135,24 @@
       "description": "Default true. False returns the tree only.",
       "type": "boolean"
      },
+     "locate": {
+      "additionalProperties": false,
+      "description": "macOS only: find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone.",
+      "properties": {
+       "element_token": {
+        "description": "Full token from the source snapshot.",
+        "type": "string"
+       },
+       "session": {
+        "description": "Session of the source read. Omit if it had no session label.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "element_token"
+      ],
+      "type": "object"
+     },
      "max_depth": {
       "description": "AT-SPI depth excluding anonymous wrappers. Uncapped unless a default is saved for reads without query or full_output.",
       "minimum": 1,

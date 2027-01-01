@@ -1231,6 +1231,7 @@ fn sdk_window_input(fixture: &Fixture) -> GetWindowStateInput {
         since: None,
         verbose: None,
         full_output: None,
+        locate: None,
     }
 }
 
@@ -2021,8 +2022,6 @@ fn shared_case_with_native_hyprland(
             ("electron", "type_text" | "type_submit" | "editor_save", Targeting::Ax) => {
                 vec![RefusalCode::BackgroundUnavailable]
             }
-            // Electron drops background wheel events, so scroll refuses.
-            ("electron", "scroll", _) => vec![RefusalCode::BackgroundUnavailable],
             // The shared drag cell is a pointer-event drag, which the
             // background window-routed drag delivers (CUA-1207). Electron
             // takes it from the app's main process, which holds the button
@@ -2131,6 +2130,10 @@ fn shared_case_with_native_hyprland(
         && targeting == Targeting::Px
         && delivery_kind == Delivery::Background
         && matches!(action, "left_click" | "child_window")
+        || cfg!(target_os = "macos")
+            && spec.name == "electron"
+            && action == "scroll"
+            && delivery_kind == Delivery::Background
     {
         route = cua_driver_testkit::e2e::DriverRoute::MacosAxAction;
     }
@@ -2669,6 +2672,68 @@ fn chromium_date_segments_take_focus_and_typed_text() {
         assert_fixture_value(fixture, "number-input", "42");
         delivered_observation()
     });
+    resume_first_failure(failure);
+}
+
+/// WebKit applies a text field's `AXValue` write to the field the page has
+/// focused. The page focuses `number-input` when it loads, so setting the other
+/// fields must leave it, and each other, as they were.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn webkit_set_value_writes_only_the_addressed_field() {
+    let fields = [("keyboard-input", "first"), ("txt-input", "2015550123")];
+    let mut failure = None;
+    for spec in host_specs()
+        .into_iter()
+        .filter(|spec| matches!(spec.name, "tauri" | "wkwebview"))
+    {
+        let case = CaseSpec::delivered(
+            format!("macos-{}-set-value-two-fields-ax-background", spec.name),
+            spec.name,
+            "platform-webview",
+            "set_value",
+            Targeting::Ax,
+            Delivery::Background,
+            Scope::Window,
+            cua_driver_testkit::e2e::DriverRoute::MacosAxValue,
+            vec![
+                OracleKind::FixtureState,
+                OracleKind::Focus,
+                OracleKind::ZOrder,
+                OracleKind::NoLeakedInput,
+                OracleKind::Cursor,
+            ],
+        );
+        if !cell_selected(&case) {
+            continue;
+        }
+        let result = run_host_case_with_outcome(case, &spec, |fixture| {
+            let state = snapshot(fixture);
+            for (id, value) in fields {
+                let mut args = action_target_args(fixture, &state, id, "ax", "background");
+                let object = args.as_object_mut().expect("action arguments object");
+                object.remove("delivery_mode");
+                object.insert("value".to_owned(), serde_json::json!(value));
+                let response = fixture.driver.call("set_value", args);
+                assert!(
+                    !response.is_error(),
+                    "{}: set_value on {id} failed: {}",
+                    fixture.name,
+                    response.raw
+                );
+                assert_fixture_value(fixture, id, value);
+            }
+            assert_fixture_value(fixture, "number-input", "42");
+            for (id, value) in fields {
+                assert_fixture_value(fixture, id, value);
+            }
+            delivered_observation()
+        });
+        if failure.is_none() {
+            failure = result;
+        }
+    }
     resume_first_failure(failure);
 }
 

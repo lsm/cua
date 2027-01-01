@@ -44,6 +44,9 @@ fn node(
         selected: None,
         url: None,
         in_web_content: false,
+        site: None,
+        scroll_path: Default::default(),
+        focused: false,
     }
 }
 

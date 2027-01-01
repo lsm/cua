@@ -1058,7 +1058,7 @@ def test_quick_stage_runs_once_per_commit():
     assert 'ci-quick-pass' not in str(jobs)
     check, = [s for s in jobs['quick']['steps'] if s.get('name') == 'bin/ci --quick']
     assert 'if' not in check and check['env']['CUA_CI_REQUIRE_TOOLS'] == '1'
-    assert check['run'] == 'python3 bin/ci --quick --no-install'
+    assert check['run'] == 'python3 bin/ci --quick --no-install --base "$BASE_SHA"'
     assert 'scripts/images/install-crane.sh' in str(jobs['quick']['steps'])
 
 

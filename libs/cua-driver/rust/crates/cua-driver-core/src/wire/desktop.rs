@@ -212,7 +212,9 @@ impl Operation {
                     scroll nested `overflow:auto` regions in web views.\n- Keystroke: no target, just pid + \
                     direction. PageDown/PageUp (by='page') or arrows (by='line') on the focused \
                     scroller.\n\nElectron windows, and Chromium browser windows that are not in front, drop \
-                    background wheel events and keystrokes. A background scroll there sends nothing and \
+                    background wheel events and keystrokes. A background scroll there reveals the content \
+                    just past the edge of the scroll container under the target through accessibility \
+                    (about `amount` notches). If nothing moves, or the call names no target, it \
                     returns `background_unavailable`: scroll the page with `browser_cdp`, or use \
                     `bring_to_front` or `delivery_mode:\"foreground\"` if the window may come \
                     forward.\n`amount` is wheel notches (targeted) or key repetitions (keystroke).",
@@ -986,6 +988,16 @@ impl Operation {
                     "description": "Override the screenshot long-edge limit in pixels. 0 gives native resolution."},
                 "screenshot_format": screenshot_format_schema(),
                 "screenshot_quality": screenshot_quality_schema(),
+                "locate": {
+                    "type": "object",
+                    "description": "macOS only: find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone.",
+                    "required": ["element_token"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "element_token": {"type": "string", "description": "Full token from the source snapshot."},
+                        "session": {"type": "string", "description": "Session of the source read. Omit if it had no session label."}
+                    }
+                },
             }),
             Desktop => json!({
                 "display_id": super::selector_schema(self.name(), "display_id").expect("desktop selector"),

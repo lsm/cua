@@ -56,6 +56,13 @@ impl Frame {
 #[derive(Default, Clone)]
 pub struct Node<'a> {
     pub index: Option<usize>,
+    /// Its position among all rows of the walk, where that is published.
+    pub walk_order: Option<usize>,
+    /// Walk-local ids of its scrollable ancestors, the outermost first.
+    pub scroll_path: &'a [u64],
+    /// The origin and path of the innermost web area that holds it.
+    pub web_origin: Option<&'a str>,
+    pub web_path: Option<&'a str>,
     pub discovery_only: bool,
     pub role: &'a str,
     pub depth: usize,
@@ -121,6 +128,8 @@ impl Node<'_> {
             frame: self.frame.as_ref().and_then(Frame::coordinates),
             parent_index: self.parent.map(|i| i as u64),
             in_web_content: self.in_web_content.then_some(true),
+            walk_order: self.walk_order.map(|i| i as u64),
+            scroll_path: (!self.scroll_path.is_empty()).then(|| self.scroll_path.to_vec()),
         })
     }
 
@@ -141,6 +150,8 @@ impl Node<'_> {
             ("subrole", self.subrole),
             ("value_description", self.value_description),
             ("url", self.url),
+            ("web_origin", self.web_origin),
+            ("web_path", self.web_path),
         ] {
             if let Some(value) = value {
                 entry[key] = value.into();
@@ -182,6 +193,12 @@ impl Node<'_> {
         }
         if !self.custom_actions.is_empty() {
             entry["custom_actions"] = json!(self.custom_actions);
+        }
+        if let Some(order) = self.walk_order {
+            entry["walk_order"] = order.into();
+        }
+        if !self.scroll_path.is_empty() {
+            entry["scroll_path"] = json!(self.scroll_path);
         }
         if let Some(parent) = self.parent {
             entry["parent_index"] = parent.into();

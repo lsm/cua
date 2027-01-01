@@ -30,7 +30,9 @@ use cua_driver_contract::Platform;
 use cua_driver_core::accessibility::walk::{anonymous_wrapper, child_depths, SiblingShares, Walk};
 use cua_driver_core::accessibility::{Frame, Node, RowNote, TreeText};
 use cua_driver_core::walk_budget::{WalkBudget, WalkOutcome};
+use cua_driver_core::window_inspection::{web_origin, web_path};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Default maximum depth for AX tree walks. Deep menus and complex web views
@@ -119,6 +121,45 @@ pub struct AXNode {
     /// This trust marker is independent of actionable ancestry because
     /// AXWebArea is commonly non-actionable and therefore has no element index.
     pub in_web_content: bool,
+    /// The site of the innermost web area holding this node. A web area whose
+    /// URL has no origin sets one without an origin for its subtree, so a
+    /// frame never takes its parent's.
+    pub(crate) site: Option<Arc<WebSite>>,
+    /// Walk-local ids of scrollable ancestors, with the outermost first.
+    pub(crate) scroll_path: Arc<[u64]>,
+    /// Whether it is the application's focused element.
+    pub(crate) focused: bool,
+}
+
+/// Where a web area's document is from.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct WebSite {
+    origin: Option<String>,
+    /// The path of its HTTP(S) URL, without the query or fragment.
+    path: Option<String>,
+}
+
+impl WebSite {
+    fn of_url(url: Option<&str>) -> Self {
+        let origin = url.and_then(web_origin);
+        let path = origin.as_ref().and(url.and_then(web_path));
+        Self { origin, path }
+    }
+
+    /// Origin and path in one. A `since` read compares these, since a row's
+    /// text shows neither.
+    fn address(&self) -> String {
+        [&self.origin, &self.path]
+            .map(|part| part.as_deref().unwrap_or_default())
+            .concat()
+    }
+}
+
+/// What the walk numbers and lists beside its rows.
+#[derive(Default)]
+struct Places {
+    next_scroll_id: u64,
+    web_areas: Vec<String>,
 }
 
 #[derive(Default)]
@@ -324,7 +365,12 @@ impl AXNode {
                 _ => None,
             }
         });
+        let site = self.site.as_deref();
         Node {
+            web_origin: site.and_then(|site| site.origin.as_deref()),
+            web_path: site.and_then(|site| site.path.as_deref()),
+            scroll_path: &self.scroll_path,
+            focused: self.focused.then_some(true),
             label,
             title: text(&self.title),
             description: text(&self.description),
@@ -343,6 +389,9 @@ impl AXNode {
 }
 
 pub struct TreeWalkResult {
+    /// The address of each web area the walk read, in walk order, empty for an
+    /// area without one. An area is listed even when it keeps no row.
+    pub web_areas: Vec<String>,
     pub text: TreeText,
     pub nodes: Vec<AXNode>,
     /// True when the walk was cut short by its node or time budget.
@@ -376,6 +425,7 @@ impl TreeWalkResult {
         launch_wait_ms: u64,
     ) -> Self {
         Self {
+            web_areas: Vec::new(),
             text: TreeText::default(),
             nodes: Vec::new(),
             truncated: walk.truncated(),
@@ -553,6 +603,7 @@ pub(crate) fn walk_tree_reaching(
     let mut ax_enumeration: Option<AXEnumerationSummary> = None;
     let launch_wait_ms;
     let mut rows_out_of_view = 0;
+    let mut places = Places::default();
 
     unsafe {
         let time_limit = budget.time_limit();
@@ -859,6 +910,7 @@ pub(crate) fn walk_tree_reaching(
 
         tree = Walk::new(&mut budget, max_depth).prune_echoes();
         let mut labels = WalkLabels::default();
+        let scroll_path: Arc<[u64]> = Arc::default();
         let shares = SiblingShares::reserve(tree.budget, false, walk_these.len());
         for (position, child) in walk_these.into_iter().enumerate() {
             tree.budget.release(shares.of(position));
@@ -869,6 +921,9 @@ pub(crate) fn walk_tree_reaching(
                 None,
                 false,
                 false,
+                None,
+                &scroll_path,
+                &mut places,
                 &mut tree,
                 &mut labels,
                 every_row,
@@ -882,6 +937,7 @@ pub(crate) fn walk_tree_reaching(
     let walk = tree.budget.outcome();
 
     TreeWalkResult {
+        web_areas: places.web_areas,
         text,
         nodes: tree.nodes,
         truncated: walk.truncated(),
@@ -1538,6 +1594,9 @@ unsafe fn walk_element(
     parent_index: Option<usize>,
     in_native_menu: bool,
     in_web_content: bool,
+    site: Option<&Arc<WebSite>>,
+    scroll_path: &Arc<[u64]>,
+    places: &mut Places,
     tree: &mut Walk<'_, AXNode>,
     labels: &mut WalkLabels,
     every_row: bool,
@@ -1553,6 +1612,8 @@ unsafe fn walk_element(
     let mut next_in_native_menu = in_native_menu;
     let mut next_parent = parent_index;
     let mut child_depth = depth;
+    let mut next_site = site.cloned();
+    let mut next_scroll_path = scroll_path.clone();
 
     let timeout_reset = ElementTimeoutReset::new(element);
     let phase_result = run_node_phases(
@@ -1579,6 +1640,18 @@ unsafe fn walk_element(
             // An ARIA menu item also reports AXMenuItem. Only native menus
             // defer child reads until the menu is known to be open.
             let web = in_web_content || is_web_content_role(read_role);
+            if is_web_content_role(read_role) {
+                let area = WebSite::of_url(attrs.url(NodeAttr::Url).as_deref());
+                places.web_areas.push(area.address());
+                next_site = Some(Arc::new(area));
+            }
+            if matches!(
+                read_role.as_str(),
+                "AXScrollArea" | "AXList" | "AXTable" | "AXOutline"
+            ) {
+                next_scroll_path = [&scroll_path[..], &[places.next_scroll_id]].concat().into();
+                places.next_scroll_id += 1;
+            }
             let node = read_row(
                 attrs,
                 read_role,
@@ -1587,7 +1660,12 @@ unsafe fn walk_element(
                 web,
                 tree.indexed,
                 |label| labels.value(&tree.nodes, label),
-            );
+            )
+            .map(|node| AXNode {
+                site: next_site.clone(),
+                scroll_path: scroll_path.clone(),
+                ..node
+            });
             if let Some(stop) = attrs.ipc_stop() {
                 return Err(stop);
             }
@@ -1675,6 +1753,9 @@ unsafe fn walk_element(
             next_parent,
             next_in_native_menu,
             next_in_web_content,
+            next_site.as_ref(),
+            &next_scroll_path,
+            places,
             tree,
             labels,
             every_row,
@@ -1859,6 +1940,9 @@ unsafe fn read_row(
         selected: control_state.selected,
         url: control_state.url,
         in_web_content,
+        site: None,
+        scroll_path: Arc::default(),
+        focused: false,
     })
 }
 
@@ -2291,6 +2375,9 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            site: None,
+            scroll_path: Arc::default(),
+            focused: false,
         };
         assert_eq!(
             format_node_line(&node),
@@ -2306,6 +2393,17 @@ mod tests {
         assert_eq!(child_walk_depth("AXScrollArea", 3), 3);
         assert_eq!(child_walk_depth("AXWindow", 2), 3);
         assert_eq!(child_walk_depth("AXButton", 2), 3);
+    }
+
+    #[test]
+    fn a_web_area_without_an_origin_does_not_take_its_parents() {
+        let shop = WebSite::of_url(Some("https://Shop.Example:443/cart?step=pay#top"));
+        assert_eq!(shop.origin.as_deref(), Some("https://shop.example"));
+        assert_eq!(shop.path.as_deref(), Some("/cart"));
+        assert_eq!(shop.address(), "https://shop.example/cart");
+        assert_eq!(WebSite::default().address(), "");
+        assert_eq!(WebSite::of_url(Some("about:blank")), WebSite::default());
+        assert_eq!(WebSite::of_url(None), WebSite::default());
     }
 
     #[test]
@@ -2334,6 +2432,9 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            site: None,
+            scroll_path: Arc::default(),
+            focused: false,
         };
         assert_eq!(
             format_node_line(&node),
@@ -2371,6 +2472,9 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            site: None,
+            scroll_path: Arc::default(),
+            focused: false,
         };
         let rendered = format_node_line(&node);
         assert_eq!(rendered.lines().count(), 1, "{rendered}");
@@ -2504,6 +2608,9 @@ mod tests {
             selected: None,
             url: Some("x-apple.systempreferences:com.apple.preferences.AppleIDPrefPane".into()),
             in_web_content: false,
+            site: None,
+            scroll_path: Arc::default(),
+            focused: false,
         };
         assert_eq!(
             format_node_line(&inline_link),
@@ -2548,6 +2655,9 @@ mod tests {
             selected: None,
             url: None,
             in_web_content: false,
+            site: None,
+            scroll_path: Arc::default(),
+            focused: false,
         }
     }
 

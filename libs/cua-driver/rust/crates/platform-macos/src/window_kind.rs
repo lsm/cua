@@ -27,6 +27,8 @@ struct AxWindows {
     /// Each window with the sheets attached to it.
     sheets: Vec<(u32, Vec<u32>)>,
     popups: HashSet<u32>,
+    /// Behind the lock screen an app lists no windows, and reports no error.
+    locked: bool,
 }
 
 impl AxWindows {
@@ -41,6 +43,7 @@ impl AxWindows {
             let (windows, complete) = bindings::copy_ax_window_union(*app, pid, None);
             let mut read = Self {
                 complete,
+                locked: crate::session::screen_locked(),
                 ..Self::default()
             };
             for window in windows {
@@ -61,6 +64,8 @@ impl AxWindows {
                     read.popups.insert(id);
                 }
             }
+            // The screen can lock during the reads.
+            read.locked = read.locked || crate::session::screen_locked_fresh();
             Some(read)
         }
     }
@@ -174,7 +179,9 @@ fn classify_with(
             } else if ax.popups.contains(&window.window_id) {
                 WindowKind::TransientPopup
             } else if unlisted
-                && (spaces_known && is_unmapped_offscreen_candidate(window)
+                && (spaces_known
+                    && is_unmapped_offscreen_candidate(window)
+                    && (!ax.locked || is_helper_shaped(window))
                     // The glass drawn behind an attached sheet (#10317).
                     || popup_shaped.contains(&window.window_id)
                         && sheet_bounds
@@ -242,6 +249,12 @@ fn is_unmapped_offscreen_candidate(window: &WindowInfo) -> bool {
     !window.is_on_screen
         && (window.space_ids.as_ref().is_none_or(Vec::is_empty)
             || window.on_current_space == Some(true))
+}
+
+/// Untitled and in no Space: an AppKit-internal helper, told without
+/// Accessibility (#4525).
+fn is_helper_shaped(window: &WindowInfo) -> bool {
+    window.title.trim().is_empty() && window.space_ids.as_ref().is_none_or(Vec::is_empty)
 }
 
 fn is_popup_shaped(window: &WindowInfo) -> bool {
@@ -384,6 +397,7 @@ mod tests {
                 .map(|(window, sheets)| (*window, sheets.to_vec()))
                 .collect(),
             popups: HashSet::new(),
+            locked: false,
         }
     }
 
@@ -681,6 +695,33 @@ mod tests {
             |_| None,
         );
         assert_eq!(no_spaces.len(), 10);
+    }
+
+    #[test]
+    fn behind_the_lock_screen_only_helpers_are_dropped() {
+        let on_space = |id, title| WindowInfo {
+            space_ids: Some(vec![1]),
+            on_current_space: Some(true),
+            ..window(id, false, title)
+        };
+        let helper = WindowInfo {
+            space_ids: None,
+            on_current_space: None,
+            ..window(30, false, "")
+        };
+        let all = [on_space(25, "Minimized"), on_space(23, ""), helper];
+        for (locked, kept) in [(true, vec![25, 23]), (false, vec![])] {
+            let mut windows = all.to_vec();
+            let empty = |_, _: &HashSet<u32>| {
+                Some(AxWindows {
+                    locked,
+                    ..ax(&[], &[])
+                })
+            };
+            classify_with(&mut windows, true, empty, |_| None);
+            let ids: Vec<_> = windows.iter().map(|w| w.window_id).collect();
+            assert_eq!(ids, kept, "locked: {locked}");
+        }
     }
 
     #[test]

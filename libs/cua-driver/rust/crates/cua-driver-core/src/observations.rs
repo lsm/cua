@@ -66,6 +66,10 @@ pub trait SnapshotPayload: Send + Sync + 'static {
         self.len() == 0
     }
     fn retain(&self, index: usize) -> Option<Self::Element>;
+    /// The index of the row that is this element, for a platform that can tell.
+    fn position(&self, _element: &Self::Element) -> Option<usize> {
+        None
+    }
 }
 
 /// The rows of a registry whose platform publishes none.
@@ -856,6 +860,16 @@ impl<S: SnapshotPayload> Observations<S> {
             value,
             &self.state().suggested(pid, self.session_for(session)),
         )
+    }
+
+    /// The element a full token names, while its read of this window is live.
+    pub(crate) fn retained(&self, pid: i32, window_id: u64, token: &str) -> Option<S::Element> {
+        let (id, row) = parse_token(token)?;
+        let state = self.state();
+        let (_, rows) = state
+            .live(id)
+            .filter(|(read, _)| (read.pid, read.window_id) == (pid, window_id))?;
+        rows.retain(row)
     }
 
     pub(crate) fn locate_token(

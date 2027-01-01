@@ -378,7 +378,9 @@ test_guides_are_tagged = pytest.mark.e2e("docs-blocks", "docs")(test_guides_are_
 
 @pytest.mark.e2e("docs-blocks", "docs")
 @pytest.mark.parametrize("block", DOCS, ids=_ids(DOCS))
-def test_docs_block(block, sandbox_python, request, tmp_path):
+def test_docs_block(block, sandbox_python, request, tmp_path, monkeypatch):
+    # These print the names a reader sees; only the container lane runs a held image.
+    monkeypatch.delenv("CUA_IMAGE_LINUX", raising=False)
     _run_python(block, DOCS, sandbox_python, request, tmp_path)
 
 

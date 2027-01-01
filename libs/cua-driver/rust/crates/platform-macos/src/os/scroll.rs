@@ -23,6 +23,7 @@ use crate::{
         copy_children, copy_element_attr, copy_string_attr, element_screen_rect, kAXErrorSuccess,
         main_thread_turn, perform_action, AXUIElementRef, Ax,
     },
+    ax::reveal_scroll::reveal_scroll,
     ax::snapshot::RetainedElement,
     events::{AxSignal, AxWait},
     input::{
@@ -81,6 +82,9 @@ enum Route {
     /// no pointer.
     Button(Ax),
     Wheel(Aim),
+    /// Chromium drops a wheel and keys behind another window; revealing what
+    /// lies past the edge at this screen point moves its page there.
+    Reveal((f64, f64)),
     Keys,
 }
 
@@ -182,18 +186,23 @@ impl Native {
     }
 
     async fn scroll_show(&self, Aimed { input, aim }: &Act) {
-        let Route::Wheel(at) = &aim.route else { return };
+        let (x, y) = match &aim.route {
+            Route::Wheel(at) => at.screen,
+            Route::Reveal(point) => *point,
+            _ => return,
+        };
         let key = resolve_cursor_key(&input.call);
         if let Some(window) = aim.window {
             OVERLAY.send(&key, OverlayCommand::PinAbove(window.into()));
         }
-        let (x, y) = at.screen;
         self.state.cursor_registry.aim(&key, x, y);
     }
 
     /// Keys take the focus of the window that has it, so they need no front.
     fn scroll_front(&self, Aimed { input, aim }: &Act) -> Option<Front> {
-        let window = aim.window.filter(|_| !matches!(aim.route, Route::Keys))?;
+        let window = aim
+            .window
+            .filter(|_| !matches!(aim.route, Route::Keys | Route::Reveal(_)))?;
         Some(Front::Window {
             target: ForegroundTarget::assist(input.pid as i32, window),
             undo_others: true,
@@ -227,8 +236,12 @@ impl Native {
         let _invalidate = crate::windows::InvalidateWindowCacheGuard::new();
         // Whatever was read of the window order is from before the cursor moved.
         aim.windows.clear();
+        // The browser can have left the front since the aim was taken.
+        let reached = aim.still_reaches(input.pid as i32).is_ok();
         match aim.route {
-            Route::Wheel(at) => roll_wheel(&input, aim, at).await,
+            Route::Wheel(at) if reached => roll_wheel(&input, aim, at).await,
+            Route::Wheel(Aim { screen, .. }) => reveal(&input, aim, screen).await,
+            Route::Reveal(point) => reveal(&input, aim, point).await,
             _ => press_scroll_keys(&input, aim).await,
         }
     }
@@ -287,9 +300,13 @@ impl Native {
         } else {
             aim.still_reaches(pid)
         };
-        if let Err(refusal) = reached {
+        if reached.is_err() {
             aim.admit(input, BackgroundAction::AxSemantic).await?;
-            return Err(refusal);
+            if aim.element.is_none() && input.point.is_none() {
+                // Keys would scroll the focused view. Only a target says which
+                // pane to reveal instead.
+                return reached.map(|()| Route::Keys);
+            }
         }
         let at = if let Some(element) = aim.element.clone() {
             // AXScrollToVisible changes the app, so prove first that the cached
@@ -310,13 +327,18 @@ impl Native {
             None
         };
         let Some(at) = at else {
-            return Ok(Route::Keys);
+            // Without a place for the element, the window's center could
+            // scroll a different pane.
+            return reached.map(|()| Route::Keys);
         };
         if !foreground {
             if let Some((window, local)) = at.window {
                 if let Some(bounds) = window_bounds_by_id(window) {
                     px_frame::refuse_outside(window, local, &bounds)?;
                 }
+            }
+            if reached.is_err() {
+                return Ok(Route::Reveal(at.screen));
             }
             // The semantic gate above does not authorize pointer delivery.
             aim.admit(input, BackgroundAction::WindowPointer).await?;
@@ -345,6 +367,36 @@ async fn roll_wheel(
     rolled?;
     let (x, y) = at.screen;
     Ok(changes.after(DeliveryOutcome::sent(event_transport(mode), mode).at(x, y)))
+}
+
+/// Scroll what is under `point` through accessibility, without a front.
+async fn reveal(
+    input: &Input<Native, Scroll>,
+    aim: ScrollAim,
+    point: (f64, f64),
+) -> Result<DeliveryOutcome, Refusal> {
+    aim.admit(input, BackgroundAction::AxSemantic).await?;
+    let (pid, window) = (input.pid as i32, aim.window);
+    let direction = input.action.direction.as_str();
+    let (delta_y, delta_x) = wheel_delta(&input.action);
+    let distance = f64::from(delta_y.abs().max(delta_x.abs())) * input.action.amount as f64;
+    let moved = spawn_blocking(move || unsafe {
+        let bounds = window.and_then(window_bounds_by_id);
+        let frame = bounds.map(|b| [b.x, b.y, b.width, b.height]);
+        reveal_scroll(pid, window, point, frame, direction, distance)
+    });
+    let moved = moved
+        .await
+        .map_err(Refusal::task)?
+        .ok_or_else(drops_scrolls)?;
+    let note = match moved.distance_note() {
+        Some(note) => note,
+        None => "the content changed, but movement in that direction is not confirmed; read the \
+                 window again"
+            .to_owned(),
+    };
+    let sent = DeliveryOutcome::sent(ActionTransport::MacosAxAction, input.call.delivery);
+    Ok(sent.at(point.0, point.1).by("AXScrollToVisible").note(note))
 }
 
 async fn press_scroll_keys(
