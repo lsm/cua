@@ -18,13 +18,15 @@ use cua_driver_core::background_input::{
 };
 
 use super::bindings::{
-    attr_is_absent, ax_get_window_id, copy_ax_window_union, copy_bool_attr, copy_children,
-    copy_children_checked, copy_children_limited, copy_element_attr, copy_string_attr,
-    copy_string_attr_checked, focused_element_of_pid, AXUIElementCreateApplication, AXUIElementRef,
+    attr_is_absent, ax_get_window_id, cap_messaging_timeout, copy_ax_window_union, copy_bool_attr,
+    copy_children, copy_children_checked, copy_children_limited, copy_element_attr,
+    copy_string_attr, copy_string_attr_checked, focused_element_of_pid,
+    AXUIElementCreateApplication, AXUIElementRef,
 };
 use super::snapshot::RetainedElement;
 use crate::events::is_absent_ax_error;
 use crate::windows::{describe_window, resolve_window_owner, WindowOwner};
+use std::time::Instant;
 
 /// Bounded `AXParent` ascent used when an element does not expose `AXWindow`.
 const MAX_ANCESTRY_DEPTH: usize = 40;
@@ -275,16 +277,20 @@ pub(crate) unsafe fn owning_window_id_with_timeout(
 ///
 /// `window` must be a valid `AXUIElementRef` for the duration of the call.
 pub(crate) unsafe fn attached_sheets(window: AXUIElementRef) -> Vec<AXUIElementRef> {
-    attached_sheets_checked(window).0
+    attached_sheets_checked(window, None).0
 }
 
 /// [`attached_sheets`], and whether every read that could have found another
-/// one succeeded.
+/// one succeeded before `deadline`.
 ///
 /// # Safety
 ///
 /// As [`attached_sheets`].
-unsafe fn attached_sheets_checked(window: AXUIElementRef) -> (Vec<AXUIElementRef>, bool) {
+unsafe fn attached_sheets_checked(
+    window: AXUIElementRef,
+    deadline: Option<Instant>,
+) -> (Vec<AXUIElementRef>, bool) {
+    let in_time = |element| deadline.is_none_or(|d| cap_messaging_timeout(element, d, None));
     let mut complete = true;
     let mut sheets = Vec::new();
     let mut level = 0;
@@ -296,11 +302,20 @@ unsafe fn attached_sheets_checked(window: AXUIElementRef) -> (Vec<AXUIElementRef
         };
         level = sheets.len();
         for parent in parents {
+            if !in_time(parent) {
+                complete = false;
+                break;
+            }
             let children = copy_children_checked(parent).unwrap_or_else(|error| {
                 complete &= is_absent_ax_error(error);
                 Vec::new()
             });
             for child in children {
+                if !in_time(child) {
+                    complete = false;
+                    CFRelease(child as CFTypeRef);
+                    continue;
+                }
                 let role = copy_string_attr_checked(child, "AXRole");
                 complete &= role.as_ref().err().is_none_or(|e| is_absent_ax_error(*e));
                 if role.as_deref() == Ok("AXSheet") {
@@ -318,14 +333,17 @@ unsafe fn attached_sheets_checked(window: AXUIElementRef) -> (Vec<AXUIElementRef
 }
 
 /// The CGWindowIDs of the sheets attached to `window` (see [`attached_sheets`]),
-/// and whether that is all of them: a read failed, or a sheet has no readable
-/// id, otherwise.
+/// and whether that is all of them: a read failed, `deadline` passed, or a
+/// sheet has no readable id, otherwise.
 ///
 /// # Safety
 ///
 /// `window` must be a valid `AXUIElementRef` for the duration of the call.
-pub(crate) unsafe fn attached_sheet_ids(window: AXUIElementRef) -> (Vec<u32>, bool) {
-    let (sheets, mut complete) = attached_sheets_checked(window);
+pub(crate) unsafe fn attached_sheet_ids(
+    window: AXUIElementRef,
+    deadline: Option<Instant>,
+) -> (Vec<u32>, bool) {
+    let (sheets, mut complete) = attached_sheets_checked(window, deadline);
     let ids = sheets
         .into_iter()
         .filter_map(|sheet| {
@@ -351,7 +369,7 @@ unsafe fn windows_with_sheets(app: AXUIElementRef, pid: i32) -> Vec<(u32, Vec<u3
         .0
         .into_iter()
         .filter_map(|window| {
-            let row = ax_get_window_id(window).map(|id| (id, attached_sheet_ids(window).0));
+            let row = ax_get_window_id(window).map(|id| (id, attached_sheet_ids(window, None).0));
             CFRelease(window as CFTypeRef);
             row
         })
@@ -1158,6 +1176,19 @@ mod tests {
 
     const KEYBOARD_ACTIONS: [BackgroundAction; 2] =
         [BackgroundAction::InsertText, BackgroundAction::GenericKey];
+
+    #[test]
+    fn a_sheet_read_past_its_deadline_is_incomplete() {
+        // SAFETY: the element is owned for the call, which sends no request.
+        unsafe {
+            use super::*;
+            let own = AXUIElementCreateApplication(std::process::id() as i32);
+            let read = attached_sheets_checked(own, Some(Instant::now()));
+            CFRelease(own as CFTypeRef);
+            assert!(read.0.is_empty());
+            assert!(!read.1);
+        }
+    }
 
     /// Some apps (LibreOffice's reused document frame) expose an on-screen
     /// window through `AXChildren` / `AXFocusedWindow` / `AXMainWindow` with an

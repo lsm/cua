@@ -1228,13 +1228,15 @@ pub fn ax_window_ids_of_pid(pid: i32) -> Option<std::collections::HashSet<u32>> 
         AXUIElementSetMessagingTimeout(app, AX_WINDOW_IDS_TIMEOUT_SECONDS);
         let (windows, mut complete) = copy_ax_window_union(app, pid, None);
         CFRelease(app as CFTypeRef);
+        let deadline = std::time::Instant::now() + AX_WINDOW_IDS_DEADLINE;
         let mut ids = std::collections::HashSet::new();
         for window in windows {
+            complete = complete && cap_messaging_timeout(window, deadline, None);
             if complete {
-                AXUIElementSetMessagingTimeout(window, AX_WINDOW_IDS_TIMEOUT_SECONDS);
                 if let Some(id) = ax_get_window_id(window) {
                     ids.insert(id);
-                    let (sheets, all_sheets) = super::exact_target::attached_sheet_ids(window);
+                    let (sheets, all_sheets) =
+                        super::exact_target::attached_sheet_ids(window, Some(deadline));
                     ids.extend(sheets);
                     complete = all_sheets;
                 } else {
@@ -1257,6 +1259,10 @@ fn is_known_non_window(role: Option<&str>) -> bool {
 /// AX messaging timeout for [`ax_window_ids_of_pid`], in seconds. Window
 /// enumeration calls it once per app, so a hung app must not stall it.
 const AX_WINDOW_IDS_TIMEOUT_SECONDS: f32 = 0.25;
+
+/// Wall-clock ceiling for reading the ids and sheets of all of an app's
+/// windows in [`ax_window_ids_of_pid`]. Past it the answer is "unknown".
+const AX_WINDOW_IDS_DEADLINE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Highest AX element id probed when looking for an off-Space window.
 /// Window elements are allocated early in an app's lifetime (Calculator's
@@ -1288,7 +1294,7 @@ fn remote_token_bytes(pid: i32, element_id: u64) -> [u8; 20] {
 /// # Safety
 ///
 /// `element` must be a valid AX element.
-unsafe fn cap_messaging_timeout(
+pub(super) unsafe fn cap_messaging_timeout(
     element: AXUIElementRef,
     deadline: std::time::Instant,
     ceiling: Option<f32>,
