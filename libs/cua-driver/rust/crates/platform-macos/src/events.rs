@@ -170,7 +170,7 @@ impl<T: AsRef<str>> AxStringAttr<T> {
     }
 }
 
-fn is_absent_ax_error(err: bindings::AXError) -> bool {
+pub(crate) fn is_absent_ax_error(err: bindings::AXError) -> bool {
     err == bindings::kAXErrorNoValue || err == bindings::kAXErrorAttributeUnsupported
 }
 

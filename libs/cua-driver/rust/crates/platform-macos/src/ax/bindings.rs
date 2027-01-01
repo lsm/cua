@@ -1234,7 +1234,9 @@ pub fn ax_window_ids_of_pid(pid: i32) -> Option<std::collections::HashSet<u32>> 
                 AXUIElementSetMessagingTimeout(window, AX_WINDOW_IDS_TIMEOUT_SECONDS);
                 if let Some(id) = ax_get_window_id(window) {
                     ids.insert(id);
-                    ids.extend(super::exact_target::attached_sheet_ids(window));
+                    let (sheets, all_sheets) = super::exact_target::attached_sheet_ids(window);
+                    ids.extend(sheets);
+                    complete = all_sheets;
                 } else {
                     complete = is_known_non_window(copy_string_attr(window, "AXRole").as_deref());
                 }

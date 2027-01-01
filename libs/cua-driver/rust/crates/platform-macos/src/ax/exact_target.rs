@@ -19,10 +19,11 @@ use cua_driver_core::background_input::{
 
 use super::bindings::{
     attr_is_absent, ax_get_window_id, copy_ax_window_union, copy_bool_attr, copy_children,
-    copy_children_limited, copy_element_attr, copy_string_attr, focused_element_of_pid,
-    AXUIElementCreateApplication, AXUIElementRef,
+    copy_children_checked, copy_children_limited, copy_element_attr, copy_string_attr,
+    copy_string_attr_checked, focused_element_of_pid, AXUIElementCreateApplication, AXUIElementRef,
 };
 use super::snapshot::RetainedElement;
+use crate::events::is_absent_ax_error;
 use crate::windows::{describe_window, resolve_window_owner, WindowOwner};
 
 /// Bounded `AXParent` ascent used when an element does not expose `AXWindow`.
@@ -274,6 +275,17 @@ pub(crate) unsafe fn owning_window_id_with_timeout(
 ///
 /// `window` must be a valid `AXUIElementRef` for the duration of the call.
 pub(crate) unsafe fn attached_sheets(window: AXUIElementRef) -> Vec<AXUIElementRef> {
+    attached_sheets_checked(window).0
+}
+
+/// [`attached_sheets`], and whether every read that could have found another
+/// one succeeded.
+///
+/// # Safety
+///
+/// As [`attached_sheets`].
+unsafe fn attached_sheets_checked(window: AXUIElementRef) -> (Vec<AXUIElementRef>, bool) {
+    let mut complete = true;
     let mut sheets = Vec::new();
     let mut level = 0;
     for depth in 0..MAX_SHEET_NESTING {
@@ -284,8 +296,14 @@ pub(crate) unsafe fn attached_sheets(window: AXUIElementRef) -> Vec<AXUIElementR
         };
         level = sheets.len();
         for parent in parents {
-            for child in copy_children(parent) {
-                if copy_string_attr(child, "AXRole").as_deref() == Some("AXSheet") {
+            let children = copy_children_checked(parent).unwrap_or_else(|error| {
+                complete &= is_absent_ax_error(error);
+                Vec::new()
+            });
+            for child in children {
+                let role = copy_string_attr_checked(child, "AXRole");
+                complete &= role.as_ref().err().is_none_or(|e| is_absent_ax_error(*e));
+                if role.as_deref() == Ok("AXSheet") {
                     sheets.push(child);
                 } else {
                     CFRelease(child as CFTypeRef);
@@ -296,23 +314,28 @@ pub(crate) unsafe fn attached_sheets(window: AXUIElementRef) -> Vec<AXUIElementR
             break;
         }
     }
-    sheets
+    (sheets, complete)
 }
 
-/// The CGWindowIDs of the sheets attached to `window` (see [`attached_sheets`]).
+/// The CGWindowIDs of the sheets attached to `window` (see [`attached_sheets`]),
+/// and whether that is all of them: a read failed, or a sheet has no readable
+/// id, otherwise.
 ///
 /// # Safety
 ///
 /// `window` must be a valid `AXUIElementRef` for the duration of the call.
-pub(crate) unsafe fn attached_sheet_ids(window: AXUIElementRef) -> Vec<u32> {
-    attached_sheets(window)
+pub(crate) unsafe fn attached_sheet_ids(window: AXUIElementRef) -> (Vec<u32>, bool) {
+    let (sheets, mut complete) = attached_sheets_checked(window);
+    let ids = sheets
         .into_iter()
         .filter_map(|sheet| {
             let id = ax_get_window_id(sheet);
             CFRelease(sheet as CFTypeRef);
+            complete &= id.is_some();
             id
         })
-        .collect()
+        .collect();
+    (ids, complete)
 }
 
 /// Each of the application's windows with the sheets attached to it. The
@@ -328,7 +351,7 @@ unsafe fn windows_with_sheets(app: AXUIElementRef, pid: i32) -> Vec<(u32, Vec<u3
         .0
         .into_iter()
         .filter_map(|window| {
-            let row = ax_get_window_id(window).map(|id| (id, attached_sheet_ids(window)));
+            let row = ax_get_window_id(window).map(|id| (id, attached_sheet_ids(window).0));
             CFRelease(window as CFTypeRef);
             row
         })
