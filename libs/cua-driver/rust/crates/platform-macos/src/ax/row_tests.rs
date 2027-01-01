@@ -44,6 +44,9 @@ fn node(
         selected: None,
         url: None,
         in_web_content: false,
+        site: None,
+        scroll_path: Default::default(),
+        focused: false,
     }
 }
 
@@ -185,7 +188,7 @@ fn actionless_axlink_publishes_token_and_metadata_without_enabled_false() {
 
     let observations = project(&nodes, None).observations.unwrap();
     assert_eq!(observations.len(), 1);
-    assert_eq!(observations[0].label.as_deref(), Some("Hidden Link"));
+    assert_eq!(observations[0].row.label.as_deref(), Some("Hidden Link"));
 }
 
 #[test]
@@ -229,10 +232,13 @@ fn rows_carry_their_ax_identifier_as_automation_id() {
 
     let observations = project(&nodes, None).observations.unwrap();
     assert_eq!(
-        observations[0].automation_id, None,
+        observations[0].row.automation_id, None,
         "an empty identifier is absent"
     );
-    assert_eq!(observations[1].automation_id.as_deref(), Some("lblAgent"));
+    assert_eq!(
+        observations[1].row.automation_id.as_deref(),
+        Some("lblAgent")
+    );
     assert_eq!(
         serde_json::to_value(&observations[1]).unwrap()["automation_id"],
         "lblAgent"
@@ -310,7 +316,7 @@ fn non_finite_frames_and_ranges_are_omitted_so_contract_validation_succeeds() {
 
     let observations = project(&nodes, None).observations.unwrap();
     assert_eq!(observations.len(), 1);
-    assert!(observations[0].frame.is_none());
+    assert!(observations[0].row.frame.is_none());
 
     let mut structured = serde_json::json!({
         "window_id": 456,

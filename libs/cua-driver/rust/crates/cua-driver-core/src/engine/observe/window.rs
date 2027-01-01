@@ -10,7 +10,7 @@ use crate::{
     command::Call,
     desktop_state::spawn_blocking,
     image_utils::{capped_dimensions, ScreenshotEncoding},
-    observations::{FrameUpdate, Rows, SnapshotUpdate, WindowGeometry},
+    observations::{FrameUpdate, Rows, SnapshotPayload, SnapshotUpdate, WindowGeometry},
     os::{
         backing_scale, Extent, Os, OsCapabilities, PidWindow, RawTree, Refusal, RefusalCode,
         ShotRead, ShotRecorder, ShotRequest, TreeSource, TreeWalk, WindowFacts, WindowShot,
@@ -49,6 +49,8 @@ pub struct WindowRead {
     pub call: Call,
     pub pid: u32,
     pub window_id: Option<u64>,
+    /// The token of an earlier read's element to find in this walk.
+    pub(crate) locate: Option<String>,
     /// The caller's own limit on the tree walk.
     pub timeout_ms: Option<u64>,
     pub capture_timeout: Duration,
@@ -638,6 +640,8 @@ pub struct WindowObservation {
     pub(crate) encode: Duration,
     pub(crate) view: WindowView,
     pub(crate) update: SnapshotUpdate,
+    /// The walk order of the element the caller asked to locate.
+    pub(crate) located: Option<usize>,
     pub(crate) failure: Option<Refusal>,
 }
 fn finish<B: Os>(
@@ -684,7 +688,16 @@ fn finish<B: Os>(
         },
     };
     let encode = started.elapsed();
-    let WindowRead { call, view, .. } = read;
+    let WindowRead {
+        call, view, locate, ..
+    } = read;
+    // Before this read can retire the one the token is from.
+    let located = locate.and_then(|token| {
+        let tree = &walked.as_ref()?.tree;
+        let source = os.snapshots().retained(pid, window_id, &token)?;
+        let index = tree.snapshot.as_ref()?.position(&source)?;
+        tree.nodes.walk_order.get(index).copied()
+    });
 
     let update = if view.observation_only {
         SnapshotUpdate::default()
@@ -769,6 +782,7 @@ fn finish<B: Os>(
         encode,
         view,
         update,
+        located,
         failure,
     })
 }

@@ -448,7 +448,17 @@ fn type_in_front(
     insert.focus()?;
     if aim.forwards_keys {
         let (prompt, delay) = (input.call.prompt, insert.delay_ms);
-        front.send(|| keyboard::type_text_physical_global(prompt, text, delay))?;
+        // The launcher also takes text its keys cannot type; a forwarder's guest does not.
+        let unicode = keyboard::key_forwarder_for_pid(pid)
+            == Some(keyboard::KeyForwarder::EpicLauncher)
+            && !keyboard::can_type_physical_text(text);
+        front.send(|| {
+            if unicode {
+                keyboard::type_text_global(prompt, text, delay)
+            } else {
+                keyboard::type_text_physical_global(prompt, text, delay)
+            }
+        })?;
         return Ok(Typed::new(Via::KeysInFront, (false, None)));
     }
     let before = insert.read_value();

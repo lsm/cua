@@ -407,6 +407,17 @@ impl WindowRead {
                 "get_window_state: window_id is out of range. Use a window_id from list_windows.",
             ));
         }
+        let locate = args
+            .get("locate")
+            .filter(|locate| !locate.is_null())
+            .map(|locate| {
+                let token = locate["element_token"].as_str().map(str::to_owned);
+                token.ok_or_else(|| {
+                    ToolResult::error("get_window_state.locate needs an element_token.")
+                        .with_structured(json!({"code": "invalid_arguments"}))
+                })
+            })
+            .transpose()?;
         let max_image_dimension = args
             .get("max_image_dimension")
             .map(|value| {
@@ -452,6 +463,7 @@ impl WindowRead {
         Ok(Self {
             pid,
             window_id,
+            locate,
             access: crate::capture_filter::CaptureAccess::parse(args)?,
             crop: None,
             call: Call::parse(args),

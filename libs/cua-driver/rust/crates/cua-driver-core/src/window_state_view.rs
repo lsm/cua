@@ -308,6 +308,21 @@ pub struct ViewContext<'a> {
     pub key: ViewKey,
     /// Describes the focused element, called only for a `no change` answer.
     pub focus_probe: Option<&'a dyn Fn() -> Option<String>>,
+    /// The origins of the read's web areas, one per line in walk order. A
+    /// `since` read whose sites differ returns a full read, and the window's
+    /// revision changes, though `tree_markdown` itself does not show them.
+    pub sites: String,
+}
+
+const SITES: &str = "\0sites\0";
+
+/// What a read is remembered by: its rows, then its sites.
+fn with_sites(md: &str, sites: &str) -> String {
+    format!("{md}{SITES}{sites}")
+}
+
+fn split_sites(remembered: &str) -> (&str, &str) {
+    remembered.rsplit_once(SITES).unwrap_or((remembered, ""))
 }
 
 impl ViewContext<'_> {
@@ -341,7 +356,7 @@ fn shape(
         .get("tree_markdown")
         .and_then(Value::as_str)
         .filter(|_| opts.tree_read)
-        .map(|md| reads.revise(ctx.window(), &ctx.key, md));
+        .map(|md| reads.revise(ctx.window(), &ctx.key, &with_sites(md, &ctx.sites)));
     if let Some(revision) = revision {
         structured[crate::ui_tree_revision::UI_TREE_REVISION_ARG] = json!(revision);
     }
@@ -429,7 +444,7 @@ fn shape(
         }
     });
     if let Some(id) = current {
-        reads.remember_text(id, ctx.window(), &ctx.key, &md);
+        reads.remember_text(id, ctx.window(), &ctx.key, &with_sites(&md, &ctx.sites));
     }
 
     // Header text added to the first line of the tree block.
@@ -735,6 +750,7 @@ fn fallback_text(reason: &str) -> &'static str {
         "other_window" => "that snapshot belongs to a different window",
         "view_changed" => "query, max_elements or max_depth differ from that snapshot's read",
         "too_much_changed" => "most of the tree changed",
+        "site_changed" => "a page or frame in the window changed site",
         "diff_too_large" => "the trees are too large to compare",
         "no_snapshot" => "this read produced no snapshot to compare against",
         "no_baseline" => {
@@ -830,10 +846,12 @@ fn retain_elements(
         return;
     }
     if let (Some(keep), Some(Value::Array(elements))) = (keep, obj.get_mut("elements")) {
+        // The focused element stays, so a `since` read still says which has focus.
         elements.retain(|e| {
-            e.get("element_index")
-                .and_then(Value::as_u64)
-                .is_some_and(|i| keep.contains(&i))
+            e.get("focused") == Some(&Value::Bool(true))
+                || e.get("element_index")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|i| keep.contains(&i))
         });
         // `returned_element_count` counts the `elements` this response carries.
         let returned = elements.len();
@@ -883,7 +901,11 @@ fn resolve_since(
     if old.view != ctx.key {
         return SinceOutcome::Fallback("view_changed");
     }
-    match diff_markdown(&old.markdown, md) {
+    let (old_md, old_sites) = split_sites(&old.markdown);
+    if old_sites != ctx.sites {
+        return SinceOutcome::Fallback("site_changed");
+    }
+    match diff_markdown(old_md, md) {
         Err(DiffError::TooLarge) => SinceOutcome::Fallback("diff_too_large"),
         Ok(report) => {
             if !report.is_empty() && report.render_len() * 100 > md.len() * DIFF_MAX_PERCENT_OF_FULL
@@ -1760,6 +1782,7 @@ mod tests {
                 max_depth: None,
             },
             focus_probe: None,
+            sites: String::new(),
         }
     }
 
@@ -2648,6 +2671,59 @@ mod tests {
         let report = diff_markdown(old, new).unwrap();
         assert_eq!(report.removed.len(), 1);
         assert_eq!(report.reindexed, [(0, 1, 1)]);
+    }
+
+    #[test]
+    fn a_since_read_keeps_the_focused_element() {
+        let window = 7106;
+        let (mut c1, mut s1) = payload("s000000e1", OLD);
+        apply(&opts(json!({})), &ctx(window), &mut c1, &mut s1);
+        let (mut c2, mut s2) = payload("s000000e2", OLD);
+        s2["elements"][1]["focused"] = json!(true);
+        apply(
+            &opts(json!({"tree_format": "elements", "since": "s000000e1"})),
+            &ctx(window),
+            &mut c2,
+            &mut s2,
+        );
+        assert_eq!(s2["since_status"], "no_change");
+        assert_eq!(
+            s2["elements"],
+            json!([{"element_index": 2, "focused": true}])
+        );
+    }
+
+    #[test]
+    fn a_frame_that_changed_site_falls_back_to_full() {
+        let window = 7105;
+        let sites = |sites: &str| ViewContext {
+            sites: sites.to_owned(),
+            ..ctx(window)
+        };
+        let (mut c1, mut s1) = payload("s000000f1", OLD);
+        apply(
+            &opts(json!({})),
+            &sites("https://shop.example"),
+            &mut c1,
+            &mut s1,
+        );
+        let (mut c2, mut s2) = payload("s000000f2", OLD);
+        apply(
+            &opts(json!({"since": "s000000f1"})),
+            &sites("https://pay.example"),
+            &mut c2,
+            &mut s2,
+        );
+        assert_eq!(s2["since_status"], "site_changed");
+        assert_ne!(s1["ui_tree_revision"], s2["ui_tree_revision"]);
+        let (mut c3, mut s3) = payload("s000000f3", OLD);
+        apply(
+            &opts(json!({"since": "s000000f2"})),
+            &sites("https://pay.example"),
+            &mut c3,
+            &mut s3,
+        );
+        assert_eq!(s3["since_status"], "no_change");
     }
 
     #[test]

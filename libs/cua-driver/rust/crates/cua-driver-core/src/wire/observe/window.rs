@@ -298,11 +298,19 @@ pub(crate) fn window_response<S: crate::observations::SnapshotPayload>(
         encode,
         view,
         update,
+        located,
         failure,
     } = data;
     let (pid, window_id) = window.key();
     let pictured = image.is_some();
     let mut structured = json!({"window_id": window_id, "pid": pid});
+    if let Some(order) = located {
+        structured["located"] = json!(order);
+    }
+    let sites = walked
+        .as_ref()
+        .map(|walked| walked.tree.nodes.sites.clone())
+        .unwrap_or_default();
     let mut notes = Vec::new();
     if let Some(facts) = &facts {
         wire::window_facts(window.pid.0, facts, &mut structured, &mut notes);
@@ -353,6 +361,7 @@ pub(crate) fn window_response<S: crate::observations::SnapshotPayload>(
                 window_id,
                 key: view.key,
                 focus_probe: Some(&focused),
+                sites,
             },
             &mut content,
             &mut structured,

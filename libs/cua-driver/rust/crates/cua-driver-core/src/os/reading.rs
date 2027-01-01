@@ -89,6 +89,10 @@ pub struct TreeRows {
     pub(crate) empty: bool,
     pub(crate) actionable: bool,
     pub(crate) project: Box<Project>,
+    /// The position in the walk of each indexed row, where that is published.
+    pub(crate) walk_order: Vec<usize>,
+    /// The origins of the web areas, one per line in walk order.
+    pub(crate) sites: String,
 }
 
 impl TreeRows {
@@ -97,11 +101,46 @@ impl TreeRows {
         row: impl Fn(&T) -> Node<'_> + Send + 'static,
         focused: impl Fn(&[T]) -> Option<usize> + Send + 'static,
     ) -> Self {
+        Self::build(nodes, row, focused, false)
+    }
+
+    /// Rows that also say where in the walk they are, and the sites of the
+    /// pages among them. A `since` read whose sites differ is a full read.
+    pub fn placed<T: Send + 'static>(
+        nodes: Vec<T>,
+        row: impl Fn(&T) -> Node<'_> + Send + 'static,
+        focused: impl Fn(&[T]) -> Option<usize> + Send + 'static,
+        sites: String,
+    ) -> Self {
+        let indexed = |(order, node): (usize, &T)| row(node).index.map(|_| order);
+        let walk_order = nodes.iter().enumerate().filter_map(indexed).collect();
         Self {
+            walk_order,
+            sites,
+            ..Self::build(nodes, row, focused, true)
+        }
+    }
+
+    fn build<T: Send + 'static>(
+        nodes: Vec<T>,
+        row: impl Fn(&T) -> Node<'_> + Send + 'static,
+        focused: impl Fn(&[T]) -> Option<usize> + Send + 'static,
+        placed: bool,
+    ) -> Self {
+        Self {
+            walk_order: Vec::new(),
+            sites: String::new(),
             empty: nodes.is_empty(),
             actionable: nodes.iter().any(|n| row(n).index.is_some()),
             project: Box::new(move |snapshot, query, text, text_only| {
-                let rows = nodes.iter().map(&row);
+                let rows = nodes
+                    .iter()
+                    .map(&row)
+                    .enumerate()
+                    .map(|(order, node)| Node {
+                        walk_order: placed.then_some(order),
+                        ..node
+                    });
                 let projection = Projection::new(rows, snapshot, query, text, text_only);
                 let focus = move || {
                     let index = focused(&nodes)?;

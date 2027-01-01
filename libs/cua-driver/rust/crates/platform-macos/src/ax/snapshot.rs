@@ -151,6 +151,11 @@ impl SnapshotPayload for AxSnapshot {
         });
         Some(RetainedElement(handle, observed))
     }
+    fn position(&self, element: &RetainedElement) -> Option<usize> {
+        let sought = element.ax()?;
+        let handles = &self.handles;
+        handles.iter().position(|ax| ax.as_ref() == Some(sought))
+    }
 }
 
 pub type Snapshots = Observations<AxSnapshot>;

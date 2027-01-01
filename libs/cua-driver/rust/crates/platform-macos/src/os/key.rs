@@ -46,8 +46,9 @@ use crate::{
     input::{
         ax_actions,
         keyboard::{
-            is_screen_sharing_pid, opens_popup_menu, press_key, press_key_bare_global,
-            press_key_direct, press_key_global, press_key_while, KeyForwarder,
+            is_screen_sharing_pid, needs_real_input, opens_popup_menu, press_key,
+            press_key_bare_global, press_key_direct, press_key_global, press_key_while,
+            KeyForwarder,
         },
         skylight::{self, ForegroundTarget, WindowKeyScope},
     },
@@ -763,6 +764,9 @@ impl Native {
         {
             return Err(KeyForwarder::ScreenSharing.refusal());
         }
+        if !(foreground && window.is_some()) && needs_real_input(pid) {
+            return Err(KeyForwarder::EpicLauncher.refusal());
+        }
         let mut aim = KeyAim {
             window,
             element_index,
@@ -817,7 +821,8 @@ impl Native {
     fn key_front(&self, Aimed { input, aim }: &Act) -> Option<Front> {
         let window = aim
             .window
-            .filter(|_| input.point.is_none() && aim.panel.is_none())?;
+            .filter(|_| input.point.is_none() || needs_real_input(input.pid as i32))
+            .filter(|_| aim.panel.is_none())?;
         Some(Front::Window {
             target: ForegroundTarget {
                 owner_verified: true,

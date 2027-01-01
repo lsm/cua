@@ -724,15 +724,32 @@ fn raise_focused_window_of_pid_here(pid: i32) -> bool {
 ///
 /// When `pid` is this process, the raise runs on the AppKit main queue.
 pub fn raise_exact_window_of_pid(pid: i32, window_id: u32) -> bool {
+    raise_exact_window(pid, window_id, false)
+}
+
+/// [`raise_exact_window_of_pid`], also for a window on another Space, which
+/// `AXWindows` leaves out. Raising it switches Space, so only a caller that
+/// means to leave the window in front may use this.
+pub(crate) fn raise_exact_window_across_spaces(pid: i32, window_id: u32) -> bool {
+    raise_exact_window(pid, window_id, true)
+}
+
+fn raise_exact_window(pid: i32, window_id: u32, across_spaces: bool) -> bool {
     super::main_thread::run_ax_mutation(pid, OWN_WINDOW_RAISE_TIMEOUT, move || {
-        raise_exact_window_of_pid_here(pid, window_id)
+        raise_exact_window_of_pid_here(pid, window_id, across_spaces)
     })
     .unwrap_or(false)
 }
 
-fn raise_exact_window_of_pid_here(pid: i32, window_id: u32) -> bool {
+fn raise_exact_window_of_pid_here(pid: i32, window_id: u32, across_spaces: bool) -> bool {
     unsafe {
-        let Some(target) = Ax::app(pid).and_then(|app| listed_window(*app, window_id)) else {
+        let Some(target) = Ax::app(pid).and_then(|app| {
+            if across_spaces {
+                window_of_app(*app, pid, window_id)
+            } else {
+                listed_window(*app, window_id)
+            }
+        }) else {
             return false;
         };
         crate::input::skylight::invalidate_primed_key_windows_for_pid(pid);

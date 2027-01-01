@@ -107,6 +107,7 @@ fn read(
             observation_only,
             display_only: false,
         },
+        located: None,
         update: SnapshotUpdate {
             id: Some(id),
             ..Default::default()
@@ -137,6 +138,7 @@ fn answer_from_every_row(
             window_id: 9,
             key,
             focus_probe: None,
+            sites: String::new(),
         },
         &mut answer.content,
         structured,

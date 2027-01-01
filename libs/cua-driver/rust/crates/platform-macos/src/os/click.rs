@@ -29,6 +29,7 @@ use crate::{
     ax::bindings::{AXUIElementRef, Ax},
     focus::key_focus::FocusGuard,
     input::{
+        keyboard::{needs_real_input, KeyForwarder},
         mouse::{button_named, click_desktop, click_pid, Aim, PidClick},
         skylight::ForegroundTarget,
     },
@@ -420,6 +421,9 @@ impl Native {
             });
         }
 
+        if !(foreground && window_id.is_some()) && needs_real_input(pid) {
+            return Err(KeyForwarder::EpicLauncher.refusal());
+        }
         let point = input.point.expect("a click has an element or a point");
         let debug_image = debug_image_out.clone();
         let (aim, mut snapshot) = self

@@ -5,7 +5,9 @@
 //! [`bring_window`](cua_driver_core::os::bring_window) and its kin.
 
 use crate::{
-    ax::bindings::{raise_exact_window_of_pid, scan_dock_windows, DockRank, DockScan, DockWindow},
+    ax::bindings::{
+        raise_exact_window_across_spaces, scan_dock_windows, DockRank, DockScan, DockWindow,
+    },
     input::{
         ax_actions::{wait_for_ax, watch_window},
         skylight,
@@ -297,7 +299,7 @@ impl AppFront for App {
         }
     }
     fn raise(&mut self, window: u64) -> bool {
-        raise_exact_window_of_pid(self.pid, window as u32)
+        raise_exact_window_across_spaces(self.pid, window as u32)
     }
 }
 
