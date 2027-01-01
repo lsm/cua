@@ -143,7 +143,7 @@ pub(super) fn window_record_json(w: &crate::windows::WindowInfo) -> Value {
         "is_on_screen": w.is_on_screen,
         "current_space_id": w.current_space_id,
         "on_current_space": w.on_current_space,
-        "space_ids": w.space_ids,
+        "space_ids": w.space_ids.as_ref().filter(|ids| !ids.is_empty()),
     })
 }
 

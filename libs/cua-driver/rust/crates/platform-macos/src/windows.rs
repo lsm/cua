@@ -1001,6 +1001,7 @@ fn enumerate_windows(
             let space_ids = query.window_space_ids(window.window_id);
             let display_space_id = space_ids
                 .as_ref()
+                .filter(|ids| !ids.is_empty())
                 .and_then(|_| query.current_space_for_window(window.window_id));
             apply_window_space_metadata(window, space_ids, display_space_id);
         }
@@ -1077,7 +1078,8 @@ fn window_on_current_space(
     space_ids: Option<&[u64]>,
     current_space_id: Option<u64>,
 ) -> Option<bool> {
-    Some(space_ids?.contains(&current_space_id?))
+    let space_ids = space_ids.filter(|ids| !ids.is_empty())?;
+    Some(space_ids.contains(&current_space_id?))
 }
 
 fn get_bounds_num(
@@ -1116,10 +1118,11 @@ fn get_bounds_num(
 /// AppKit-internal helper (issue #4525), or a closed window WindowServer still
 /// lists. A closed window can keep its title and its place on the current
 /// Space. A minimized or hidden window there stays listed in Accessibility. A
-/// window on another Space does not, so it never qualifies. Behind the lock
+/// window on another Space does not, so it never qualifies, and neither does one
+/// whose Spaces could not be read. Behind the lock
 /// screen every app lists no windows, so only the helper shape qualifies.
 fn may_be_ax_less(window: &WindowInfo, locked: bool) -> bool {
-    let spaceless = window.space_ids.as_ref().is_none_or(Vec::is_empty);
+    let spaceless = window.space_ids.as_ref().is_some_and(Vec::is_empty);
     !window.is_on_screen
         && if locked {
             spaceless && window.title.trim().is_empty()
@@ -1201,6 +1204,7 @@ pub(crate) fn window_space_view_by_id(window_id: u32) -> Option<WindowSpaceView>
         let space_ids = query.window_space_ids(window_id);
         let display_space_id = space_ids
             .as_ref()
+            .filter(|ids| !ids.is_empty())
             .and_then(|_| query.current_space_for_window(window_id));
         window_on_current_space(space_ids.as_deref(), display_space_id)
     });
@@ -2267,7 +2271,7 @@ mod tests {
         WindowInfo {
             title: String::new(),
             is_on_screen: false,
-            space_ids: None,
+            space_ids: Some(Vec::new()),
             ..window(window_id, pid, "TextEdit")
         }
     }
@@ -2348,13 +2352,18 @@ mod tests {
         let mut unresolved = helper(2, 9);
         unresolved.space_ids = Some(vec![7]);
         unresolved.on_current_space = None;
+        let unread = WindowInfo {
+            title: "Elsewhere".into(),
+            space_ids: None,
+            ..helper(4, 9)
+        };
         let on_screen = WindowInfo {
             is_on_screen: true,
             ..helper(3, 9)
         };
-        let mut windows = vec![off_space, unresolved, on_screen];
+        let mut windows = vec![off_space, unresolved, unread, on_screen];
         retain_ax_reachable_with(&mut windows, false, |_| panic!("AX must not be read"));
-        assert_eq!(windows.len(), 3);
+        assert_eq!(windows.len(), 4);
     }
 
     /// Issue #2237: TextEdit's Open panel is a layer-0 CGWindow owned by

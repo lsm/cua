@@ -1472,8 +1472,8 @@ unsafe fn copy_unlisted_space_window(
 /// app that stops answering cannot hold the lookup past it. Returns retained
 /// elements the caller must release; every rejected or duplicate element is
 /// released here. The flag is false when the set may be missing a window:
-/// `AXWindows` or `AXChildren` failed or timed out, or the deadline cut a
-/// read short. A caller counting siblings must treat that as unproven.
+/// a source failed or timed out, a window it exposes has no readable id, or
+/// the deadline cut a read short. A caller counting siblings must treat that as unproven.
 ///
 /// # Safety
 ///
@@ -1508,9 +1508,19 @@ pub unsafe fn copy_ax_window_union(
     if reader.is_null() {
         complete.set(false);
     }
+    // No value is an answer; a failed read is not.
+    let answered = |read: Result<AXUIElementRef, AXError>| {
+        if read
+            .as_ref()
+            .is_err_and(|e| !crate::events::is_absent_ax_error(*e))
+        {
+            complete.set(false);
+        }
+        read.ok()
+    };
     let read_app = |attribute: &str| {
         if !reader.is_null() && within_deadline(reader) {
-            copy_element_attr(reader, attribute)
+            answered(copy_element_attr_checked(reader, attribute))
         } else {
             None
         }
@@ -1521,9 +1531,8 @@ pub unsafe fn copy_ax_window_union(
         }
         match copy_children_checked(reader) {
             Ok(children) => children,
-            // No children is an answer; a timeout is not.
             Err(error) => {
-                if error == kAXErrorCannotComplete {
+                if !crate::events::is_absent_ax_error(error) {
                     complete.set(false);
                 }
                 Vec::new()
@@ -1533,7 +1542,7 @@ pub unsafe fn copy_ax_window_union(
     let focused_element_window = || {
         let element = read_app("AXFocusedUIElement")?;
         let window = if within_deadline(element) {
-            copy_element_attr(element, "AXWindow")
+            answered(copy_element_attr_checked(element, "AXWindow"))
         } else {
             None
         };
@@ -1546,11 +1555,17 @@ pub unsafe fn copy_ax_window_union(
         .chain(std::iter::once_with(|| read_app("AXMainWindow")).flatten())
         .chain(std::iter::once_with(focused_element_window).flatten());
     let exposed_window_id = |&element: &AXUIElementRef| {
-        let id = (within_deadline(element)
-            && copy_string_attr(element, "AXRole").as_deref() == Some("AXWindow")
-            && within_deadline(element))
-        .then(|| ax_get_window_id(element))
-        .flatten();
+        let role = within_deadline(element).then(|| copy_string_attr_checked(element, "AXRole"))?;
+        let failed = role
+            .as_ref()
+            .is_err_and(|e| !crate::events::is_absent_ax_error(*e));
+        let is_window = role.as_deref() == Ok("AXWindow");
+        let id = (is_window && within_deadline(element))
+            .then(|| ax_get_window_id(element))
+            .flatten();
+        if failed || (is_window && id.is_none()) {
+            complete.set(false);
+        }
         if id.is_some() {
             // Callers read attributes and subtrees through the element; give
             // it the system default timeout, as the remote-token probe does.
