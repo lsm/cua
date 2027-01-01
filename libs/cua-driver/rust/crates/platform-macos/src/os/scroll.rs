@@ -303,9 +303,9 @@ impl Native {
         if reached.is_err() {
             aim.admit(input, BackgroundAction::AxSemantic).await?;
             if aim.element.is_none() && input.point.is_none() {
-                let bounds = aim.window.and_then(window_bounds_by_id);
-                let center = bounds.map(|b| (b.x + b.width / 2.0, b.y + b.height / 2.0));
-                return center.map(Route::Reveal).ok_or_else(drops_scrolls);
+                // Keys would scroll the focused view. Only a target says which
+                // pane to reveal instead.
+                return reached.map(|()| Route::Keys);
             }
         }
         let at = if let Some(element) = aim.element.clone() {

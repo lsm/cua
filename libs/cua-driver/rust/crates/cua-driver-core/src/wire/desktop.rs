@@ -214,7 +214,7 @@ impl Operation {
                     scroller.\n\nElectron windows, and Chromium browser windows that are not in front, drop \
                     background wheel events and keystrokes. A background scroll there reveals the content \
                     just past the edge of the scroll container under the target through accessibility \
-                    (about `amount` notches). If nothing moves it \
+                    (about `amount` notches). If nothing moves, or the call names no target, it \
                     returns `background_unavailable`: scroll the page with `browser_cdp`, or use \
                     `bring_to_front` or `delivery_mode:\"foreground\"` if the window may come \
                     forward.\n`amount` is wheel notches (targeted) or key repetitions (keystroke).",
