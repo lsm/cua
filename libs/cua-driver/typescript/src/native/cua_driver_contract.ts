@@ -2666,6 +2666,59 @@ const FfiConverterTypeGetSessionInput = (() => {
     return new FFIConverter();
 })();
 
+/**
+ * An element of an earlier read, named for `GetWindowStateInput::locate`.
+ */
+export type LocateElement = {
+    /**
+     * Full token from the source snapshot.
+     */
+    elementToken: string,
+    /**
+     * Session of the source read. Omit if it had no session label.
+     */
+    session?: string
+}
+
+/**
+ * Generated factory for {@link LocateElement} record objects.
+ */
+export const LocateElement = (() => {
+    const defaults = () => ({
+        session: undefined
+    });
+    const create = (() => {
+        return uniffiCreateRecord<LocateElement, ReturnType<typeof defaults>>(defaults);
+    })();
+    return Object.freeze({
+        create,
+        new: create,
+        defaults: () => Object.freeze(defaults()) as Partial<LocateElement>,
+    });
+})();
+
+const FfiConverterTypeLocateElement = (() => {
+    type TypeName = LocateElement;
+    class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+        read(from: RustBuffer): TypeName {
+            return {
+                elementToken: FfiConverterString.read(from),
+                session: FfiConverterOptionalString.read(from)
+            };
+        }
+        write(value: TypeName, into: RustBuffer): void {
+            FfiConverterString.write(value.elementToken, into);
+            FfiConverterOptionalString.write(value.session, into);
+        }
+        allocationSize(value: TypeName): number {
+            return FfiConverterString.allocationSize(value.elementToken) +
+             FfiConverterOptionalString.allocationSize(value.session);
+
+        }
+    };
+    return new FFIConverter();
+})();
+
 export type GetWindowStateInput = {
     pid: number,
     windowId: bigint,
@@ -2704,7 +2757,11 @@ export type GetWindowStateInput = {
      * Restore the previous full response (both representations, all
      * metadata, platform walk limits).
      */
-    fullOutput?: boolean
+    fullOutput?: boolean,
+    /**
+     * macOS only: find an element of an earlier read in this walk.
+     */
+    locate?: LocateElement
 }
 
 /**
@@ -2716,7 +2773,8 @@ export const GetWindowStateInput = (() => {
         treeFormat: undefined,
         since: undefined,
         verbose: undefined,
-        fullOutput: undefined
+        fullOutput: undefined,
+        locate: undefined
     });
     const create = (() => {
         return uniffiCreateRecord<GetWindowStateInput, ReturnType<typeof defaults>>(defaults);
@@ -2747,7 +2805,8 @@ const FfiConverterTypeGetWindowStateInput = (() => {
                 treeFormat: FfiConverterOptionalString.read(from),
                 since: FfiConverterOptionalString.read(from),
                 verbose: FfiConverterOptionalBoolean.read(from),
-                fullOutput: FfiConverterOptionalBoolean.read(from)
+                fullOutput: FfiConverterOptionalBoolean.read(from),
+                locate: FfiConverterOptionalTypeLocateElement.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -2766,6 +2825,7 @@ const FfiConverterTypeGetWindowStateInput = (() => {
             FfiConverterOptionalString.write(value.since, into);
             FfiConverterOptionalBoolean.write(value.verbose, into);
             FfiConverterOptionalBoolean.write(value.fullOutput, into);
+            FfiConverterOptionalTypeLocateElement.write(value.locate, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterUInt32.allocationSize(value.pid) +
@@ -2782,7 +2842,8 @@ const FfiConverterTypeGetWindowStateInput = (() => {
              FfiConverterOptionalString.allocationSize(value.treeFormat) +
              FfiConverterOptionalString.allocationSize(value.since) +
              FfiConverterOptionalBoolean.allocationSize(value.verbose) +
-             FfiConverterOptionalBoolean.allocationSize(value.fullOutput);
+             FfiConverterOptionalBoolean.allocationSize(value.fullOutput) +
+             FfiConverterOptionalTypeLocateElement.allocationSize(value.locate);
 
         }
     };
@@ -5577,7 +5638,17 @@ export type WindowElement = {
      * macOS only: `true` on the application's focused element. A `since`
      * read keeps this element even when its row did not change.
      */
-    focused?: boolean
+    focused?: boolean,
+    /**
+     * macOS only: the row's position in this walk, shared by `elements` and
+     * `observations`.
+     */
+    walkOrder?: bigint,
+    /**
+     * macOS only: walk-local ids of the scrollable ancestors, the outermost
+     * first. Absent when there is none.
+     */
+    scrollPath?: Array<bigint>
 }
 
 /**
@@ -5624,7 +5695,9 @@ const FfiConverterTypeWindowElement = (() => {
                 url: FfiConverterOptionalString.read(from),
                 webOrigin: FfiConverterOptionalString.read(from),
                 webPath: FfiConverterOptionalString.read(from),
-                focused: FfiConverterOptionalBoolean.read(from)
+                focused: FfiConverterOptionalBoolean.read(from),
+                walkOrder: FfiConverterOptionalUInt64.read(from),
+                scrollPath: FfiConverterOptionalSequenceUInt64.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -5652,6 +5725,8 @@ const FfiConverterTypeWindowElement = (() => {
             FfiConverterOptionalString.write(value.webOrigin, into);
             FfiConverterOptionalString.write(value.webPath, into);
             FfiConverterOptionalBoolean.write(value.focused, into);
+            FfiConverterOptionalUInt64.write(value.walkOrder, into);
+            FfiConverterOptionalSequenceUInt64.write(value.scrollPath, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterUInt64.allocationSize(value.elementIndex) +
@@ -5677,7 +5752,9 @@ const FfiConverterTypeWindowElement = (() => {
              FfiConverterOptionalString.allocationSize(value.url) +
              FfiConverterOptionalString.allocationSize(value.webOrigin) +
              FfiConverterOptionalString.allocationSize(value.webPath) +
-             FfiConverterOptionalBoolean.allocationSize(value.focused);
+             FfiConverterOptionalBoolean.allocationSize(value.focused) +
+             FfiConverterOptionalUInt64.allocationSize(value.walkOrder) +
+             FfiConverterOptionalSequenceUInt64.allocationSize(value.scrollPath);
 
         }
     };
@@ -5702,7 +5779,17 @@ export type WindowObservation = {
     value?: string,
     frame?: ElementFrame,
     parentIndex?: bigint,
-    inWebContent?: boolean
+    inWebContent?: boolean,
+    /**
+     * macOS only: the row's position in this walk, shared by `elements` and
+     * `observations`.
+     */
+    walkOrder?: bigint,
+    /**
+     * macOS only: walk-local ids of the scrollable ancestors, the outermost
+     * first. Absent when there is none.
+     */
+    scrollPath?: Array<bigint>
 }
 
 /**
@@ -5733,7 +5820,9 @@ const FfiConverterTypeWindowObservation = (() => {
                 value: FfiConverterOptionalString.read(from),
                 frame: FfiConverterOptionalTypeElementFrame.read(from),
                 parentIndex: FfiConverterOptionalUInt64.read(from),
-                inWebContent: FfiConverterOptionalBoolean.read(from)
+                inWebContent: FfiConverterOptionalBoolean.read(from),
+                walkOrder: FfiConverterOptionalUInt64.read(from),
+                scrollPath: FfiConverterOptionalSequenceUInt64.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -5745,6 +5834,8 @@ const FfiConverterTypeWindowObservation = (() => {
             FfiConverterOptionalTypeElementFrame.write(value.frame, into);
             FfiConverterOptionalUInt64.write(value.parentIndex, into);
             FfiConverterOptionalBoolean.write(value.inWebContent, into);
+            FfiConverterOptionalUInt64.write(value.walkOrder, into);
+            FfiConverterOptionalSequenceUInt64.write(value.scrollPath, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterString.allocationSize(value.role) +
@@ -5754,7 +5845,9 @@ const FfiConverterTypeWindowObservation = (() => {
              FfiConverterOptionalString.allocationSize(value.value) +
              FfiConverterOptionalTypeElementFrame.allocationSize(value.frame) +
              FfiConverterOptionalUInt64.allocationSize(value.parentIndex) +
-             FfiConverterOptionalBoolean.allocationSize(value.inWebContent);
+             FfiConverterOptionalBoolean.allocationSize(value.inWebContent) +
+             FfiConverterOptionalUInt64.allocationSize(value.walkOrder) +
+             FfiConverterOptionalSequenceUInt64.allocationSize(value.scrollPath);
 
         }
     };
@@ -5818,6 +5911,11 @@ export type WindowStateOutput = {
     screenshotFrameValid?: boolean,
     windowBounds?: WindowBounds,
     /**
+     * The `walk_order` of the element `locate` named. Absent when the
+     * element or its source snapshot is gone.
+     */
+    located?: bigint,
+    /**
      * Image content belongs to the MCP envelope, never structuredContent.
      */
     images: Array<SnapshotImage>
@@ -5874,6 +5972,7 @@ const FfiConverterTypeWindowStateOutput = (() => {
                 screenshotFilePath: FfiConverterOptionalString.read(from),
                 screenshotFrameValid: FfiConverterOptionalBoolean.read(from),
                 windowBounds: FfiConverterOptionalTypeWindowBounds.read(from),
+                located: FfiConverterOptionalUInt64.read(from),
                 images: FfiConverterSequenceTypeSnapshotImage.read(from)
             };
         }
@@ -5908,6 +6007,7 @@ const FfiConverterTypeWindowStateOutput = (() => {
             FfiConverterOptionalString.write(value.screenshotFilePath, into);
             FfiConverterOptionalBoolean.write(value.screenshotFrameValid, into);
             FfiConverterOptionalTypeWindowBounds.write(value.windowBounds, into);
+            FfiConverterOptionalUInt64.write(value.located, into);
             FfiConverterSequenceTypeSnapshotImage.write(value.images, into);
         }
         allocationSize(value: TypeName): number {
@@ -5941,6 +6041,7 @@ const FfiConverterTypeWindowStateOutput = (() => {
              FfiConverterOptionalString.allocationSize(value.screenshotFilePath) +
              FfiConverterOptionalBoolean.allocationSize(value.screenshotFrameValid) +
              FfiConverterOptionalTypeWindowBounds.allocationSize(value.windowBounds) +
+             FfiConverterOptionalUInt64.allocationSize(value.located) +
              FfiConverterSequenceTypeSnapshotImage.allocationSize(value.images);
 
         }
@@ -6102,6 +6203,9 @@ const FfiConverterOptionalTypeCursorBadgeOutput = new FfiConverterOptional(FfiCo
 // FfiConverter for DesktopMetadata | undefined
 const FfiConverterOptionalTypeDesktopMetadata = new FfiConverterOptional(FfiConverterTypeDesktopMetadata);
 
+// FfiConverter for LocateElement | undefined
+const FfiConverterOptionalTypeLocateElement = new FfiConverterOptional(FfiConverterTypeLocateElement);
+
 // FfiConverter for InputDeliveryMode | undefined
 const FfiConverterOptionalTypeInputDeliveryMode = new FfiConverterOptional(FfiConverterTypeInputDeliveryMode);
 
@@ -6262,6 +6366,7 @@ export default Object.freeze({
     FfiConverterTypeListSessionsOutput,
     FfiConverterTypeListWindowsInput,
     FfiConverterTypeListWindowsOutput,
+    FfiConverterTypeLocateElement,
     FfiConverterTypeParseVisualRegionsInput,
     FfiConverterTypeParseVisualRegionsOptions,
     FfiConverterTypeParseVisualRegionsOutput,

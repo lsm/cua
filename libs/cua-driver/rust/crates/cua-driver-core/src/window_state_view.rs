@@ -750,7 +750,7 @@ fn fallback_text(reason: &str) -> &'static str {
         "other_window" => "that snapshot belongs to a different window",
         "view_changed" => "query, max_elements or max_depth differ from that snapshot's read",
         "too_much_changed" => "most of the tree changed",
-        "site_changed" => "a page or frame in the window changed site",
+        "site_changed" => "a page or frame in the window changed site or path",
         "diff_too_large" => "the trees are too large to compare",
         "no_snapshot" => "this read produced no snapshot to compare against",
         "no_baseline" => {

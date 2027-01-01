@@ -19,9 +19,7 @@ use crate::{
 use cua_driver_contract::{
     CheckedState, ElementCustomAction, ElementFrame, Platform, WindowObservation,
 };
-use serde::Serialize;
 use serde_json::{json, Value};
-use std::borrow::Borrow;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Frame {
@@ -100,33 +98,6 @@ pub struct Node<'a> {
     pub notes: &'a [RowNote<'a>],
 }
 
-/// A display-only row with its place in the walk, where that is published.
-#[derive(Clone, Debug, Serialize)]
-pub struct DisplayRow {
-    #[serde(flatten)]
-    pub row: WindowObservation,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub walk_order: Option<usize>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub scroll_path: Vec<u64>,
-}
-
-impl From<WindowObservation> for DisplayRow {
-    fn from(row: WindowObservation) -> Self {
-        Self {
-            row,
-            walk_order: None,
-            scroll_path: Vec::new(),
-        }
-    }
-}
-
-impl Borrow<WindowObservation> for DisplayRow {
-    fn borrow(&self) -> &WindowObservation {
-        &self.row
-    }
-}
-
 impl Node<'_> {
     fn value(&self) -> Option<&str> {
         self.value.filter(|s| !s.is_empty())
@@ -147,8 +118,8 @@ impl Node<'_> {
         self.automation_id.filter(|s| !s.is_empty())
     }
 
-    pub fn observation(&self) -> Option<DisplayRow> {
-        let row = self.is_observation().then(|| WindowObservation {
+    pub fn observation(&self) -> Option<WindowObservation> {
+        self.is_observation().then(|| WindowObservation {
             role: self.role.to_owned(),
             depth: self.depth as u32,
             automation_id: self.id().map(str::to_owned),
@@ -157,11 +128,8 @@ impl Node<'_> {
             frame: self.frame.as_ref().and_then(Frame::coordinates),
             parent_index: self.parent.map(|i| i as u64),
             in_web_content: self.in_web_content.then_some(true),
-        })?;
-        Some(DisplayRow {
-            row,
-            walk_order: self.walk_order,
-            scroll_path: self.scroll_path.to_vec(),
+            walk_order: self.walk_order.map(|i| i as u64),
+            scroll_path: (!self.scroll_path.is_empty()).then(|| self.scroll_path.to_vec()),
         })
     }
 
@@ -251,7 +219,7 @@ pub struct Projection<'q> {
     /// Elements counted but not built, in a projection for its text alone.
     unlisted: usize,
     pub elements: Vec<Value>,
-    pub observations: Option<Vec<DisplayRow>>,
+    pub observations: Option<Vec<WindowObservation>>,
 }
 
 impl<'q> Projection<'q> {

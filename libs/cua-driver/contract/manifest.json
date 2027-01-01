@@ -1586,6 +1586,24 @@
           "include_screenshot": {
             "type": "boolean"
           },
+          "locate": {
+            "additionalProperties": false,
+            "description": "macOS only: find an element of an earlier read in this walk.",
+            "properties": {
+              "element_token": {
+                "description": "Full token from the source snapshot.",
+                "type": "string"
+              },
+              "session": {
+                "description": "Session of the source read. Omit if it had no session label.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "element_token"
+            ],
+            "type": "object"
+          },
           "max_depth": {
             "minimum": 1,
             "type": "integer"
@@ -1828,6 +1846,16 @@
                 "role": {
                   "type": "string"
                 },
+                "scroll_path": {
+                  "items": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
                 "selected": {
                   "type": [
                     "boolean",
@@ -1849,6 +1877,13 @@
                 "value_description": {
                   "type": [
                     "string",
+                    "null"
+                  ]
+                },
+                "walk_order": {
+                  "minimum": 0,
+                  "type": [
+                    "integer",
                     "null"
                   ]
                 },
@@ -1884,6 +1919,13 @@
             ]
           },
           "filtered_element_count": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "located": {
             "minimum": 0,
             "type": [
               "integer",
@@ -1951,9 +1993,26 @@
                 "role": {
                   "type": "string"
                 },
+                "scroll_path": {
+                  "items": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
                 "value": {
                   "type": [
                     "string",
+                    "null"
+                  ]
+                },
+                "walk_order": {
+                  "minimum": 0,
+                  "type": [
+                    "integer",
                     "null"
                   ]
                 }

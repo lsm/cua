@@ -1231,6 +1231,7 @@ fn sdk_window_input(fixture: &Fixture) -> GetWindowStateInput {
         since: None,
         verbose: None,
         full_output: None,
+        locate: None,
     }
 }
 

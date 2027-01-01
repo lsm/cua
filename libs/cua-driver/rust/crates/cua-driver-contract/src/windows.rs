@@ -211,6 +211,24 @@ pub struct GetWindowStateInput {
     #[schemars(schema_with = "bool_schema")]
     #[uniffi(default = None)]
     pub full_output: Option<bool>,
+    /// macOS only: find an element of an earlier read in this walk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub locate: Option<LocateElement>,
+}
+
+/// An element of an earlier read, named for `GetWindowStateInput::locate`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct LocateElement {
+    /// Full token from the source snapshot.
+    #[schemars(schema_with = "string_schema")]
+    pub element_token: String,
+    /// Session of the source read. Omit if it had no session label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "string_schema")]
+    #[uniffi(default = None)]
+    pub session: Option<String>,
 }
 
 fn tree_format_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -523,6 +541,14 @@ pub struct WindowElement {
     /// read keeps this element even when its row did not change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused: Option<bool>,
+    /// macOS only: the row's position in this walk, shared by `elements` and
+    /// `observations`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walk_order: Option<u64>,
+    /// macOS only: walk-local ids of the scrollable ancestors, the outermost
+    /// first. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_path: Option<Vec<u64>>,
 }
 
 /// A readable native row with no action handle: static text, a label, a
@@ -547,6 +573,14 @@ pub struct WindowObservation {
     pub parent_index: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_web_content: Option<bool>,
+    /// macOS only: the row's position in this walk, shared by `elements` and
+    /// `observations`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walk_order: Option<u64>,
+    /// macOS only: walk-local ids of the scrollable ancestors, the outermost
+    /// first. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_path: Option<Vec<u64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]
@@ -632,6 +666,10 @@ pub struct WindowStateOutput {
     pub screenshot_frame_valid: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<WindowBounds>,
+    /// The `walk_order` of the element `locate` named. Absent when the
+    /// element or its source snapshot is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub located: Option<u64>,
     /// Image content belongs to the MCP envelope, never structuredContent.
     #[serde(skip)]
     #[schemars(skip)]
@@ -740,6 +778,25 @@ mod tests {
         }
         let missing = json!({"windows":[{"window_id":1,"pid":null,"app_name":"Example","title":"Document","bounds":{"x":0,"y":0,"width":100,"height":80},"is_on_screen":true}]});
         assert!(serde_json::from_value::<ListWindowsOutput>(missing).is_err());
+    }
+
+    #[test]
+    fn a_located_element_and_its_place_survive_the_typed_records() {
+        let input = serde_json::json!({
+            "pid": 7, "window_id": 8,
+            "locate": {"element_token": "s00000001:3", "session": "a"},
+        });
+        let typed: GetWindowStateInput = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), input);
+
+        let output = serde_json::json!({
+            "pid": 7, "window_id": 8, "located": 4,
+            "elements": [{"element_index": 0, "role": "AXButton", "depth": 2,
+                "walk_order": 4, "scroll_path": [1, 3]}],
+            "observations": [{"role": "AXStaticText", "depth": 1, "walk_order": 2}],
+        });
+        let typed: WindowStateOutput = serde_json::from_value(output.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), output);
     }
 
     #[test]

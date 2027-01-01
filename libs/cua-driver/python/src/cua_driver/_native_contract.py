@@ -3980,8 +3980,75 @@ class _UniffiFfiConverterTypeGetSessionInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.write(value.session, buf)
 
 @dataclass
+class LocateElement:
+    """
+    An element of an earlier read, named for `GetWindowStateInput::locate`.
+"""
+    def __init__(self, *, element_token:str, session:typing.Optional[str] = _DEFAULT):
+        self.element_token = element_token
+        if session is _DEFAULT:
+            self.session = None
+        else:
+            self.session = session
+
+
+
+
+    def __str__(self):
+        return "LocateElement(element_token={}, session={})".format(self.element_token, self.session)
+    def __eq__(self, other):
+        if self.element_token != other.element_token:
+            return False
+        if self.session != other.session:
+            return False
+        return True
+
+class _UniffiFfiConverterTypeLocateElement(_UniffiConverterRustBuffer):
+    @staticmethod
+    def read(buf):
+        return LocateElement(
+            element_token=_UniffiFfiConverterString.read(buf),
+            session=_UniffiFfiConverterOptionalString.read(buf),
+        )
+
+    @staticmethod
+    def check_lower(value):
+        _UniffiFfiConverterString.check_lower(value.element_token)
+        _UniffiFfiConverterOptionalString.check_lower(value.session)
+
+    @staticmethod
+    def write(value, buf):
+        _UniffiFfiConverterString.write(value.element_token, buf)
+        _UniffiFfiConverterOptionalString.write(value.session, buf)
+
+class _UniffiFfiConverterOptionalTypeLocateElement(_UniffiConverterRustBuffer):
+    @classmethod
+    def check_lower(cls, value):
+        if value is not None:
+            _UniffiFfiConverterTypeLocateElement.check_lower(value)
+
+    @classmethod
+    def write(cls, value, buf):
+        if value is None:
+            buf.write_u8(0)
+            return
+
+        buf.write_u8(1)
+        _UniffiFfiConverterTypeLocateElement.write(value, buf)
+
+    @classmethod
+    def read(cls, buf):
+        flag = buf.read_u8()
+        if flag == 0:
+            return None
+        elif flag == 1:
+            return _UniffiFfiConverterTypeLocateElement.read(buf)
+        else:
+            raise InternalError("Unexpected flag byte for optional type")
+
+@dataclass
 class GetWindowStateInput:
-    def __init__(self, *, pid:int, window_id:int, session:typing.Optional[str], query:typing.Optional[str], include_accessibility_tree:typing.Optional[bool], include_screenshot:typing.Optional[bool], screenshot_out_file:typing.Optional[str], max_elements:typing.Optional[int], max_depth:typing.Optional[int], max_image_dimension:typing.Optional[int], timeout_ms:typing.Optional[int] = _DEFAULT, tree_format:typing.Optional[str] = _DEFAULT, since:typing.Optional[str] = _DEFAULT, verbose:typing.Optional[bool] = _DEFAULT, full_output:typing.Optional[bool] = _DEFAULT):
+    def __init__(self, *, pid:int, window_id:int, session:typing.Optional[str], query:typing.Optional[str], include_accessibility_tree:typing.Optional[bool], include_screenshot:typing.Optional[bool], screenshot_out_file:typing.Optional[str], max_elements:typing.Optional[int], max_depth:typing.Optional[int], max_image_dimension:typing.Optional[int], timeout_ms:typing.Optional[int] = _DEFAULT, tree_format:typing.Optional[str] = _DEFAULT, since:typing.Optional[str] = _DEFAULT, verbose:typing.Optional[bool] = _DEFAULT, full_output:typing.Optional[bool] = _DEFAULT, locate:typing.Optional[LocateElement] = _DEFAULT):
         self.pid = pid
         self.window_id = window_id
         self.session = session
@@ -4012,12 +4079,16 @@ class GetWindowStateInput:
             self.full_output = None
         else:
             self.full_output = full_output
+        if locate is _DEFAULT:
+            self.locate = None
+        else:
+            self.locate = locate
 
 
 
 
     def __str__(self):
-        return "GetWindowStateInput(pid={}, window_id={}, session={}, query={}, include_accessibility_tree={}, include_screenshot={}, screenshot_out_file={}, max_elements={}, max_depth={}, max_image_dimension={}, timeout_ms={}, tree_format={}, since={}, verbose={}, full_output={})".format(self.pid, self.window_id, self.session, self.query, self.include_accessibility_tree, self.include_screenshot, self.screenshot_out_file, self.max_elements, self.max_depth, self.max_image_dimension, self.timeout_ms, self.tree_format, self.since, self.verbose, self.full_output)
+        return "GetWindowStateInput(pid={}, window_id={}, session={}, query={}, include_accessibility_tree={}, include_screenshot={}, screenshot_out_file={}, max_elements={}, max_depth={}, max_image_dimension={}, timeout_ms={}, tree_format={}, since={}, verbose={}, full_output={}, locate={})".format(self.pid, self.window_id, self.session, self.query, self.include_accessibility_tree, self.include_screenshot, self.screenshot_out_file, self.max_elements, self.max_depth, self.max_image_dimension, self.timeout_ms, self.tree_format, self.since, self.verbose, self.full_output, self.locate)
     def __eq__(self, other):
         if self.pid != other.pid:
             return False
@@ -4049,6 +4120,8 @@ class GetWindowStateInput:
             return False
         if self.full_output != other.full_output:
             return False
+        if self.locate != other.locate:
+            return False
         return True
 
 class _UniffiFfiConverterTypeGetWindowStateInput(_UniffiConverterRustBuffer):
@@ -4070,6 +4143,7 @@ class _UniffiFfiConverterTypeGetWindowStateInput(_UniffiConverterRustBuffer):
             since=_UniffiFfiConverterOptionalString.read(buf),
             verbose=_UniffiFfiConverterOptionalBoolean.read(buf),
             full_output=_UniffiFfiConverterOptionalBoolean.read(buf),
+            locate=_UniffiFfiConverterOptionalTypeLocateElement.read(buf),
         )
 
     @staticmethod
@@ -4089,6 +4163,7 @@ class _UniffiFfiConverterTypeGetWindowStateInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.check_lower(value.since)
         _UniffiFfiConverterOptionalBoolean.check_lower(value.verbose)
         _UniffiFfiConverterOptionalBoolean.check_lower(value.full_output)
+        _UniffiFfiConverterOptionalTypeLocateElement.check_lower(value.locate)
 
     @staticmethod
     def write(value, buf):
@@ -4107,6 +4182,7 @@ class _UniffiFfiConverterTypeGetWindowStateInput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.write(value.since, buf)
         _UniffiFfiConverterOptionalBoolean.write(value.verbose, buf)
         _UniffiFfiConverterOptionalBoolean.write(value.full_output, buf)
+        _UniffiFfiConverterOptionalTypeLocateElement.write(value.locate, buf)
 
 class _UniffiFfiConverterOptionalTypeInputDeliveryMode(_UniffiConverterRustBuffer):
     @classmethod
@@ -7309,7 +7385,7 @@ class _UniffiFfiConverterOptionalTypeElementFrame(_UniffiConverterRustBuffer):
 
 @dataclass
 class WindowElement:
-    def __init__(self, *, element_index:int, role:str, depth:int, element_token:typing.Optional[str], automation_id:typing.Optional[str], label:typing.Optional[str], value:typing.Optional[str], value_description:typing.Optional[str], enabled:typing.Optional[bool], selected:typing.Optional[bool], checked:typing.Optional[CheckedState], expanded:typing.Optional[bool], is_password:typing.Optional[bool], in_web_content:typing.Optional[bool], actions:typing.Optional[typing.List[str]], custom_actions:typing.Optional[typing.List[ElementCustomAction]], parent_index:typing.Optional[int], frame:typing.Optional[ElementFrame], min:typing.Optional[float], max:typing.Optional[float], url:typing.Optional[str], web_origin:typing.Optional[str], web_path:typing.Optional[str], focused:typing.Optional[bool]):
+    def __init__(self, *, element_index:int, role:str, depth:int, element_token:typing.Optional[str], automation_id:typing.Optional[str], label:typing.Optional[str], value:typing.Optional[str], value_description:typing.Optional[str], enabled:typing.Optional[bool], selected:typing.Optional[bool], checked:typing.Optional[CheckedState], expanded:typing.Optional[bool], is_password:typing.Optional[bool], in_web_content:typing.Optional[bool], actions:typing.Optional[typing.List[str]], custom_actions:typing.Optional[typing.List[ElementCustomAction]], parent_index:typing.Optional[int], frame:typing.Optional[ElementFrame], min:typing.Optional[float], max:typing.Optional[float], url:typing.Optional[str], web_origin:typing.Optional[str], web_path:typing.Optional[str], focused:typing.Optional[bool], walk_order:typing.Optional[int], scroll_path:typing.Optional[typing.List[int]]):
         self.element_index = element_index
         self.role = role
         self.depth = depth
@@ -7334,12 +7410,14 @@ class WindowElement:
         self.web_origin = web_origin
         self.web_path = web_path
         self.focused = focused
+        self.walk_order = walk_order
+        self.scroll_path = scroll_path
 
 
 
 
     def __str__(self):
-        return "WindowElement(element_index={}, role={}, depth={}, element_token={}, automation_id={}, label={}, value={}, value_description={}, enabled={}, selected={}, checked={}, expanded={}, is_password={}, in_web_content={}, actions={}, custom_actions={}, parent_index={}, frame={}, min={}, max={}, url={}, web_origin={}, web_path={}, focused={})".format(self.element_index, self.role, self.depth, self.element_token, self.automation_id, self.label, self.value, self.value_description, self.enabled, self.selected, self.checked, self.expanded, self.is_password, self.in_web_content, self.actions, self.custom_actions, self.parent_index, self.frame, self.min, self.max, self.url, self.web_origin, self.web_path, self.focused)
+        return "WindowElement(element_index={}, role={}, depth={}, element_token={}, automation_id={}, label={}, value={}, value_description={}, enabled={}, selected={}, checked={}, expanded={}, is_password={}, in_web_content={}, actions={}, custom_actions={}, parent_index={}, frame={}, min={}, max={}, url={}, web_origin={}, web_path={}, focused={}, walk_order={}, scroll_path={})".format(self.element_index, self.role, self.depth, self.element_token, self.automation_id, self.label, self.value, self.value_description, self.enabled, self.selected, self.checked, self.expanded, self.is_password, self.in_web_content, self.actions, self.custom_actions, self.parent_index, self.frame, self.min, self.max, self.url, self.web_origin, self.web_path, self.focused, self.walk_order, self.scroll_path)
     def __eq__(self, other):
         if self.element_index != other.element_index:
             return False
@@ -7389,6 +7467,10 @@ class WindowElement:
             return False
         if self.focused != other.focused:
             return False
+        if self.walk_order != other.walk_order:
+            return False
+        if self.scroll_path != other.scroll_path:
+            return False
         return True
 
 class _UniffiFfiConverterTypeWindowElement(_UniffiConverterRustBuffer):
@@ -7419,6 +7501,8 @@ class _UniffiFfiConverterTypeWindowElement(_UniffiConverterRustBuffer):
             web_origin=_UniffiFfiConverterOptionalString.read(buf),
             web_path=_UniffiFfiConverterOptionalString.read(buf),
             focused=_UniffiFfiConverterOptionalBoolean.read(buf),
+            walk_order=_UniffiFfiConverterOptionalUInt64.read(buf),
+            scroll_path=_UniffiFfiConverterOptionalSequenceUInt64.read(buf),
         )
 
     @staticmethod
@@ -7447,6 +7531,8 @@ class _UniffiFfiConverterTypeWindowElement(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.check_lower(value.web_origin)
         _UniffiFfiConverterOptionalString.check_lower(value.web_path)
         _UniffiFfiConverterOptionalBoolean.check_lower(value.focused)
+        _UniffiFfiConverterOptionalUInt64.check_lower(value.walk_order)
+        _UniffiFfiConverterOptionalSequenceUInt64.check_lower(value.scroll_path)
 
     @staticmethod
     def write(value, buf):
@@ -7474,6 +7560,8 @@ class _UniffiFfiConverterTypeWindowElement(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.write(value.web_origin, buf)
         _UniffiFfiConverterOptionalString.write(value.web_path, buf)
         _UniffiFfiConverterOptionalBoolean.write(value.focused, buf)
+        _UniffiFfiConverterOptionalUInt64.write(value.walk_order, buf)
+        _UniffiFfiConverterOptionalSequenceUInt64.write(value.scroll_path, buf)
 
 @dataclass
 class WindowObservation:
@@ -7483,7 +7571,7 @@ class WindowObservation:
     `element_index` or `element_token`, and no action tool accepts it.
     `parent_index` names the nearest addressable ancestor in `elements`.
 """
-    def __init__(self, *, role:str, depth:int, automation_id:typing.Optional[str], label:typing.Optional[str], value:typing.Optional[str], frame:typing.Optional[ElementFrame], parent_index:typing.Optional[int], in_web_content:typing.Optional[bool]):
+    def __init__(self, *, role:str, depth:int, automation_id:typing.Optional[str], label:typing.Optional[str], value:typing.Optional[str], frame:typing.Optional[ElementFrame], parent_index:typing.Optional[int], in_web_content:typing.Optional[bool], walk_order:typing.Optional[int], scroll_path:typing.Optional[typing.List[int]]):
         self.role = role
         self.depth = depth
         self.automation_id = automation_id
@@ -7492,12 +7580,14 @@ class WindowObservation:
         self.frame = frame
         self.parent_index = parent_index
         self.in_web_content = in_web_content
+        self.walk_order = walk_order
+        self.scroll_path = scroll_path
 
 
 
 
     def __str__(self):
-        return "WindowObservation(role={}, depth={}, automation_id={}, label={}, value={}, frame={}, parent_index={}, in_web_content={})".format(self.role, self.depth, self.automation_id, self.label, self.value, self.frame, self.parent_index, self.in_web_content)
+        return "WindowObservation(role={}, depth={}, automation_id={}, label={}, value={}, frame={}, parent_index={}, in_web_content={}, walk_order={}, scroll_path={})".format(self.role, self.depth, self.automation_id, self.label, self.value, self.frame, self.parent_index, self.in_web_content, self.walk_order, self.scroll_path)
     def __eq__(self, other):
         if self.role != other.role:
             return False
@@ -7515,6 +7605,10 @@ class WindowObservation:
             return False
         if self.in_web_content != other.in_web_content:
             return False
+        if self.walk_order != other.walk_order:
+            return False
+        if self.scroll_path != other.scroll_path:
+            return False
         return True
 
 class _UniffiFfiConverterTypeWindowObservation(_UniffiConverterRustBuffer):
@@ -7529,6 +7623,8 @@ class _UniffiFfiConverterTypeWindowObservation(_UniffiConverterRustBuffer):
             frame=_UniffiFfiConverterOptionalTypeElementFrame.read(buf),
             parent_index=_UniffiFfiConverterOptionalUInt64.read(buf),
             in_web_content=_UniffiFfiConverterOptionalBoolean.read(buf),
+            walk_order=_UniffiFfiConverterOptionalUInt64.read(buf),
+            scroll_path=_UniffiFfiConverterOptionalSequenceUInt64.read(buf),
         )
 
     @staticmethod
@@ -7541,6 +7637,8 @@ class _UniffiFfiConverterTypeWindowObservation(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeElementFrame.check_lower(value.frame)
         _UniffiFfiConverterOptionalUInt64.check_lower(value.parent_index)
         _UniffiFfiConverterOptionalBoolean.check_lower(value.in_web_content)
+        _UniffiFfiConverterOptionalUInt64.check_lower(value.walk_order)
+        _UniffiFfiConverterOptionalSequenceUInt64.check_lower(value.scroll_path)
 
     @staticmethod
     def write(value, buf):
@@ -7552,6 +7650,8 @@ class _UniffiFfiConverterTypeWindowObservation(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalTypeElementFrame.write(value.frame, buf)
         _UniffiFfiConverterOptionalUInt64.write(value.parent_index, buf)
         _UniffiFfiConverterOptionalBoolean.write(value.in_web_content, buf)
+        _UniffiFfiConverterOptionalUInt64.write(value.walk_order, buf)
+        _UniffiFfiConverterOptionalSequenceUInt64.write(value.scroll_path, buf)
 
 class _UniffiFfiConverterSequenceTypeWindowElement(_UniffiConverterRustBuffer):
     @classmethod
@@ -7699,7 +7799,7 @@ class _UniffiFfiConverterSequenceTypeSnapshotImage(_UniffiConverterRustBuffer):
 
 @dataclass
 class WindowStateOutput:
-    def __init__(self, *, pid:int, window_id:int, snapshot_id:typing.Optional[str], app_name:typing.Optional[str], window_title:typing.Optional[str], tree_markdown:typing.Optional[str], elements:typing.Optional[typing.List[WindowElement]], observations:typing.Optional[typing.List[WindowObservation]], observations_truncated:typing.Optional[bool], element_count:typing.Optional[int], total_element_count:typing.Optional[int], returned_element_count:typing.Optional[int], filtered_element_count:typing.Optional[int], elements_complete:typing.Optional[bool], degraded:typing.Optional[bool], degraded_reason:typing.Optional[str], truncated:typing.Optional[bool], truncation_reason:typing.Optional[str], truncation_hint:typing.Optional[str], tree_format:typing.Optional[str], since:typing.Optional[str], since_status:typing.Optional[str], tree_diff:typing.Optional[str], screenshot_width:typing.Optional[int], screenshot_height:typing.Optional[int], screenshot_scale:typing.Optional[float], screenshot_mime_type:typing.Optional[str], screenshot_file_path:typing.Optional[str], screenshot_frame_valid:typing.Optional[bool], window_bounds:typing.Optional[WindowBounds], images:typing.List[SnapshotImage]):
+    def __init__(self, *, pid:int, window_id:int, snapshot_id:typing.Optional[str], app_name:typing.Optional[str], window_title:typing.Optional[str], tree_markdown:typing.Optional[str], elements:typing.Optional[typing.List[WindowElement]], observations:typing.Optional[typing.List[WindowObservation]], observations_truncated:typing.Optional[bool], element_count:typing.Optional[int], total_element_count:typing.Optional[int], returned_element_count:typing.Optional[int], filtered_element_count:typing.Optional[int], elements_complete:typing.Optional[bool], degraded:typing.Optional[bool], degraded_reason:typing.Optional[str], truncated:typing.Optional[bool], truncation_reason:typing.Optional[str], truncation_hint:typing.Optional[str], tree_format:typing.Optional[str], since:typing.Optional[str], since_status:typing.Optional[str], tree_diff:typing.Optional[str], screenshot_width:typing.Optional[int], screenshot_height:typing.Optional[int], screenshot_scale:typing.Optional[float], screenshot_mime_type:typing.Optional[str], screenshot_file_path:typing.Optional[str], screenshot_frame_valid:typing.Optional[bool], window_bounds:typing.Optional[WindowBounds], located:typing.Optional[int], images:typing.List[SnapshotImage]):
         self.pid = pid
         self.window_id = window_id
         self.snapshot_id = snapshot_id
@@ -7730,13 +7830,14 @@ class WindowStateOutput:
         self.screenshot_file_path = screenshot_file_path
         self.screenshot_frame_valid = screenshot_frame_valid
         self.window_bounds = window_bounds
+        self.located = located
         self.images = images
 
 
 
 
     def __str__(self):
-        return "WindowStateOutput(pid={}, window_id={}, snapshot_id={}, app_name={}, window_title={}, tree_markdown={}, elements={}, observations={}, observations_truncated={}, element_count={}, total_element_count={}, returned_element_count={}, filtered_element_count={}, elements_complete={}, degraded={}, degraded_reason={}, truncated={}, truncation_reason={}, truncation_hint={}, tree_format={}, since={}, since_status={}, tree_diff={}, screenshot_width={}, screenshot_height={}, screenshot_scale={}, screenshot_mime_type={}, screenshot_file_path={}, screenshot_frame_valid={}, window_bounds={}, images={})".format(self.pid, self.window_id, self.snapshot_id, self.app_name, self.window_title, self.tree_markdown, self.elements, self.observations, self.observations_truncated, self.element_count, self.total_element_count, self.returned_element_count, self.filtered_element_count, self.elements_complete, self.degraded, self.degraded_reason, self.truncated, self.truncation_reason, self.truncation_hint, self.tree_format, self.since, self.since_status, self.tree_diff, self.screenshot_width, self.screenshot_height, self.screenshot_scale, self.screenshot_mime_type, self.screenshot_file_path, self.screenshot_frame_valid, self.window_bounds, self.images)
+        return "WindowStateOutput(pid={}, window_id={}, snapshot_id={}, app_name={}, window_title={}, tree_markdown={}, elements={}, observations={}, observations_truncated={}, element_count={}, total_element_count={}, returned_element_count={}, filtered_element_count={}, elements_complete={}, degraded={}, degraded_reason={}, truncated={}, truncation_reason={}, truncation_hint={}, tree_format={}, since={}, since_status={}, tree_diff={}, screenshot_width={}, screenshot_height={}, screenshot_scale={}, screenshot_mime_type={}, screenshot_file_path={}, screenshot_frame_valid={}, window_bounds={}, located={}, images={})".format(self.pid, self.window_id, self.snapshot_id, self.app_name, self.window_title, self.tree_markdown, self.elements, self.observations, self.observations_truncated, self.element_count, self.total_element_count, self.returned_element_count, self.filtered_element_count, self.elements_complete, self.degraded, self.degraded_reason, self.truncated, self.truncation_reason, self.truncation_hint, self.tree_format, self.since, self.since_status, self.tree_diff, self.screenshot_width, self.screenshot_height, self.screenshot_scale, self.screenshot_mime_type, self.screenshot_file_path, self.screenshot_frame_valid, self.window_bounds, self.located, self.images)
     def __eq__(self, other):
         if self.pid != other.pid:
             return False
@@ -7798,6 +7899,8 @@ class WindowStateOutput:
             return False
         if self.window_bounds != other.window_bounds:
             return False
+        if self.located != other.located:
+            return False
         if self.images != other.images:
             return False
         return True
@@ -7836,6 +7939,7 @@ class _UniffiFfiConverterTypeWindowStateOutput(_UniffiConverterRustBuffer):
             screenshot_file_path=_UniffiFfiConverterOptionalString.read(buf),
             screenshot_frame_valid=_UniffiFfiConverterOptionalBoolean.read(buf),
             window_bounds=_UniffiFfiConverterOptionalTypeWindowBounds.read(buf),
+            located=_UniffiFfiConverterOptionalUInt64.read(buf),
             images=_UniffiFfiConverterSequenceTypeSnapshotImage.read(buf),
         )
 
@@ -7871,6 +7975,7 @@ class _UniffiFfiConverterTypeWindowStateOutput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.check_lower(value.screenshot_file_path)
         _UniffiFfiConverterOptionalBoolean.check_lower(value.screenshot_frame_valid)
         _UniffiFfiConverterOptionalTypeWindowBounds.check_lower(value.window_bounds)
+        _UniffiFfiConverterOptionalUInt64.check_lower(value.located)
         _UniffiFfiConverterSequenceTypeSnapshotImage.check_lower(value.images)
 
     @staticmethod
@@ -7905,6 +8010,7 @@ class _UniffiFfiConverterTypeWindowStateOutput(_UniffiConverterRustBuffer):
         _UniffiFfiConverterOptionalString.write(value.screenshot_file_path, buf)
         _UniffiFfiConverterOptionalBoolean.write(value.screenshot_frame_valid, buf)
         _UniffiFfiConverterOptionalTypeWindowBounds.write(value.window_bounds, buf)
+        _UniffiFfiConverterOptionalUInt64.write(value.located, buf)
         _UniffiFfiConverterSequenceTypeSnapshotImage.write(value.images, buf)
 
 
@@ -8151,6 +8257,7 @@ __all__ = [
     "GetAgentCursorStateOutput",
     "GetDesktopStateInput",
     "GetSessionInput",
+    "LocateElement",
     "GetWindowStateInput",
     "HoverInput",
     "InvokeMenuInput",

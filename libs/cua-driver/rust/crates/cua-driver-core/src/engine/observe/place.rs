@@ -91,7 +91,7 @@ pub(crate) fn rows(
         rows.observations = None;
     }
     if let Some(own) = &mut rows.observations {
-        *own = observations.into_iter().map(Into::into).collect();
+        *own = observations;
     }
     let named = annotated.is_some();
     if let Some(annotated) = annotated {
