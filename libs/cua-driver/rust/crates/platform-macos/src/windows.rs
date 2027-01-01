@@ -2289,16 +2289,47 @@ mod tests {
     }
 
     #[test]
-    fn off_space_titled_and_on_screen_windows_never_query_ax() {
+    fn closed_windows_that_keep_a_title_or_the_current_space_are_dropped() {
+        // Safari leaves both shapes behind after Close Window.
+        let on_space = |id, title: &str| WindowInfo {
+            title: title.into(),
+            space_ids: Some(vec![1]),
+            current_space_id: Some(1),
+            on_current_space: Some(true),
+            ..helper(id, 9)
+        };
+        let titled = WindowInfo {
+            title: "Closed Page".into(),
+            ..helper(21, 9)
+        };
+        let mut windows = vec![
+            titled,
+            on_space(22, "Closed Page"),
+            on_space(23, ""),
+            on_space(25, "Minimized"),
+            on_space(27, "Save"),
+        ];
+        // 25 is a live window and 27 a sheet: both stay in Accessibility.
+        retain_ax_reachable_with(&mut windows, |_| Some([25, 27].into_iter().collect()));
+        assert_eq!(
+            windows.iter().map(|w| w.window_id).collect::<Vec<_>>(),
+            [25, 27]
+        );
+    }
+
+    #[test]
+    fn off_space_unresolved_and_on_screen_windows_never_query_ax() {
         let mut off_space = helper(1, 9);
         off_space.space_ids = Some(vec![4]);
-        let mut titled = helper(2, 9);
-        titled.title = "Notes".into();
+        off_space.on_current_space = Some(false);
+        let mut unresolved = helper(2, 9);
+        unresolved.space_ids = Some(vec![7]);
+        unresolved.on_current_space = None;
         let on_screen = WindowInfo {
             is_on_screen: true,
             ..helper(3, 9)
         };
-        let mut windows = vec![off_space, titled, on_screen];
+        let mut windows = vec![off_space, unresolved, on_screen];
         retain_ax_reachable_with(&mut windows, |_| panic!("AX must not be read"));
         assert_eq!(windows.len(), 3);
     }
