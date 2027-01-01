@@ -1212,12 +1212,10 @@ pub fn ax_error_name(error: AXError) -> &'static str {
 }
 
 /// CGWindowIDs of `pid`'s windows (see [`copy_ax_window_union`]) and of the
-/// sheets attached to them, or `None` when `AXWindows` cannot be read: the
-/// process is not trusted for Accessibility, the app does not answer within a
-/// short timeout, or AX reports an error. `None` means "unknown", never "no
-/// windows", so callers must not treat it as proof that a window lacks an AX
-/// counterpart. Some helper apps answer `AXWindows` but not `AXChildren`, and
-/// Finder's desktop has no window id; neither makes the answer unknown.
+/// sheets attached to them, or `None` when the set may be missing one: the
+/// process is not trusted for Accessibility, a read failed or timed out, or a
+/// window has no readable id. `None` means "unknown", never "no windows", so
+/// callers must not treat it as proof that a window lacks an AX counterpart.
 pub fn ax_window_ids_of_pid(pid: i32) -> Option<std::collections::HashSet<u32>> {
     unsafe {
         if !AXIsProcessTrusted() {
@@ -1228,22 +1226,30 @@ pub fn ax_window_ids_of_pid(pid: i32) -> Option<std::collections::HashSet<u32>> 
             return None;
         }
         AXUIElementSetMessagingTimeout(app, AX_WINDOW_IDS_TIMEOUT_SECONDS);
-        let listed = copy_ax_windows_or_error(app);
-        let windows = listed.map(|mut windows| {
-            windows.extend(copy_ax_window_union(app, pid, None).0);
-            windows
-        });
+        let (windows, mut complete) = copy_ax_window_union(app, pid, None);
         CFRelease(app as CFTypeRef);
         let mut ids = std::collections::HashSet::new();
-        for window in windows.ok()? {
-            AXUIElementSetMessagingTimeout(window, AX_WINDOW_IDS_TIMEOUT_SECONDS);
-            if ax_get_window_id(window).is_some_and(|id| ids.insert(id)) {
-                ids.extend(super::exact_target::attached_sheet_ids(window));
+        for window in windows {
+            if complete {
+                AXUIElementSetMessagingTimeout(window, AX_WINDOW_IDS_TIMEOUT_SECONDS);
+                if let Some(id) = ax_get_window_id(window) {
+                    ids.insert(id);
+                    ids.extend(super::exact_target::attached_sheet_ids(window));
+                } else {
+                    complete = is_known_non_window(copy_string_attr(window, "AXRole").as_deref());
+                }
             }
             CFRelease(window as CFTypeRef);
         }
-        Some(ids)
+        complete.then_some(ids)
     }
+}
+
+/// Whether an `AXWindows` entry without a window id is no window at all.
+/// Finder lists its desktop there, as an `AXScrollArea`. An unreadable role
+/// leaves it open.
+fn is_known_non_window(role: Option<&str>) -> bool {
+    role.is_some_and(|role| role != "AXWindow")
 }
 
 /// AX messaging timeout for [`ax_window_ids_of_pid`], in seconds. Window
@@ -1728,6 +1734,13 @@ pub(crate) fn first_matching_window_in<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_listed_entry_known_not_to_be_a_window_may_lack_an_id() {
+        assert!(is_known_non_window(Some("AXScrollArea")));
+        assert!(!is_known_non_window(Some("AXWindow")));
+        assert!(!is_known_non_window(None));
+    }
 
     use crate::windows::WindowSpaceView;
     use core_foundation::{boolean::CFBoolean, number::CFNumber};
