@@ -91,7 +91,7 @@ pub struct TreeRows {
     pub(crate) project: Box<Project>,
     /// The position in the walk of each indexed row, where that is published.
     pub(crate) walk_order: Vec<usize>,
-    /// The origins of the web areas, one per line in walk order.
+    /// The addresses of the web areas, one per line in walk order.
     pub(crate) sites: String,
 }
 

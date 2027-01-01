@@ -308,7 +308,7 @@ pub struct ViewContext<'a> {
     pub key: ViewKey,
     /// Describes the focused element, called only for a `no change` answer.
     pub focus_probe: Option<&'a dyn Fn() -> Option<String>>,
-    /// The origins of the read's web areas, one per line in walk order. A
+    /// The addresses of the read's web areas, one per line in walk order. A
     /// `since` read whose sites differ returns a full read, and the window's
     /// revision changes, though `tree_markdown` itself does not show them.
     pub sites: String,

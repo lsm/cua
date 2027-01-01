@@ -145,6 +145,14 @@ impl WebSite {
         let path = origin.as_ref().and(url.and_then(web_path));
         Self { origin, path }
     }
+
+    /// Origin and path in one. A `since` read compares these, since a row's
+    /// text shows neither.
+    fn address(&self) -> String {
+        [&self.origin, &self.path]
+            .map(|part| part.as_deref().unwrap_or_default())
+            .concat()
+    }
 }
 
 /// What the walk numbers and lists beside its rows.
@@ -381,7 +389,7 @@ impl AXNode {
 }
 
 pub struct TreeWalkResult {
-    /// The origin of each web area the walk read, in walk order, empty for an
+    /// The address of each web area the walk read, in walk order, empty for an
     /// area without one. An area is listed even when it keeps no row.
     pub web_areas: Vec<String>,
     pub text: TreeText,
@@ -1634,8 +1642,7 @@ unsafe fn walk_element(
             let web = in_web_content || is_web_content_role(read_role);
             if is_web_content_role(read_role) {
                 let area = WebSite::of_url(attrs.url(NodeAttr::Url).as_deref());
-                let origin = area.origin.clone().unwrap_or_default();
-                places.web_areas.push(origin);
+                places.web_areas.push(area.address());
                 next_site = Some(Arc::new(area));
             }
             if matches!(
@@ -2393,6 +2400,8 @@ mod tests {
         let shop = WebSite::of_url(Some("https://Shop.Example:443/cart?step=pay#top"));
         assert_eq!(shop.origin.as_deref(), Some("https://shop.example"));
         assert_eq!(shop.path.as_deref(), Some("/cart"));
+        assert_eq!(shop.address(), "https://shop.example/cart");
+        assert_eq!(WebSite::default().address(), "");
         assert_eq!(WebSite::of_url(Some("about:blank")), WebSite::default());
         assert_eq!(WebSite::of_url(None), WebSite::default());
     }
