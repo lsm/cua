@@ -212,7 +212,9 @@ impl Operation {
                     scroll nested `overflow:auto` regions in web views.\n- Keystroke: no target, just pid + \
                     direction. PageDown/PageUp (by='page') or arrows (by='line') on the focused \
                     scroller.\n\nElectron windows, and Chromium browser windows that are not in front, drop \
-                    background wheel events and keystrokes. A background scroll there sends nothing and \
+                    background wheel events and keystrokes. A background scroll there reveals the content \
+                    just past the edge of the scroll container under the target through accessibility \
+                    (about `amount` notches). If nothing moves it \
                     returns `background_unavailable`: scroll the page with `browser_cdp`, or use \
                     `bring_to_front` or `delivery_mode:\"foreground\"` if the window may come \
                     forward.\n`amount` is wheel notches (targeted) or key repetitions (keystroke).",

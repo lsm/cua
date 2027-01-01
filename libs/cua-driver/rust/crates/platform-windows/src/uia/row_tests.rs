@@ -66,7 +66,7 @@ fn rows_carry_their_uia_automation_id() {
         .filter_map(|n| n.row().observation())
         .collect();
     assert_eq!(
-        observations[0].automation_id, None,
+        observations[0].row.automation_id, None,
         "an empty AutomationId is absent"
     );
     assert_eq!(

@@ -2021,8 +2021,6 @@ fn shared_case_with_native_hyprland(
             ("electron", "type_text" | "type_submit" | "editor_save", Targeting::Ax) => {
                 vec![RefusalCode::BackgroundUnavailable]
             }
-            // Electron drops background wheel events, so scroll refuses.
-            ("electron", "scroll", _) => vec![RefusalCode::BackgroundUnavailable],
             // The shared drag cell is a pointer-event drag, which the
             // background window-routed drag delivers (CUA-1207). Electron
             // takes it from the app's main process, which holds the button
@@ -2131,6 +2129,10 @@ fn shared_case_with_native_hyprland(
         && targeting == Targeting::Px
         && delivery_kind == Delivery::Background
         && matches!(action, "left_click" | "child_window")
+        || cfg!(target_os = "macos")
+            && spec.name == "electron"
+            && action == "scroll"
+            && delivery_kind == Delivery::Background
     {
         route = cua_driver_testkit::e2e::DriverRoute::MacosAxAction;
     }

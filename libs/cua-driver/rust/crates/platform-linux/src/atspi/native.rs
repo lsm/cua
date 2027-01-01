@@ -5239,7 +5239,8 @@ fn render(visited: &[Visited<'_>], only_frame: Option<usize>) -> Rendered {
                     in_web_content: v.in_web_doc,
                     ..Default::default()
                 }
-                .observation(),
+                .observation()
+                .map(|shown| shown.row),
             );
         }
     }
