@@ -1211,11 +1211,11 @@ pub fn ax_error_name(error: AXError) -> &'static str {
     }
 }
 
-/// CGWindowIDs of `pid`'s `AXWindows`, or `None` when that list cannot be
-/// read: the process is not trusted for Accessibility, the app does not
-/// answer within a short timeout, or AX reports an error. `None` means
-/// "unknown", never "no windows", so callers must not treat it as proof that a
-/// window lacks an AX counterpart.
+/// CGWindowIDs of `pid`'s windows (see [`copy_ax_window_union`]) and of the
+/// sheets attached to them, or `None` when the set may be missing one: the
+/// process is not trusted for Accessibility, a read failed or timed out, or a
+/// window has no readable id. `None` means "unknown", never "no windows", so
+/// callers must not treat it as proof that a window lacks an AX counterpart.
 pub fn ax_window_ids_of_pid(pid: i32) -> Option<std::collections::HashSet<u32>> {
     unsafe {
         if !AXIsProcessTrusted() {
@@ -1226,35 +1226,43 @@ pub fn ax_window_ids_of_pid(pid: i32) -> Option<std::collections::HashSet<u32>> 
             return None;
         }
         AXUIElementSetMessagingTimeout(app, AX_WINDOW_IDS_TIMEOUT_SECONDS);
-        let attr = CFStr::new("AXWindows");
-        let mut value: CFTypeRef = std::ptr::null();
-        let err = AXUIElementCopyAttributeValue(app, attr.as_concrete_TypeRef(), &mut value);
+        let (windows, mut complete) = copy_ax_window_union(app, pid, None);
         CFRelease(app as CFTypeRef);
-        if err != kAXErrorSuccess || value.is_null() {
-            return None;
+        let deadline = std::time::Instant::now() + AX_WINDOW_IDS_DEADLINE;
+        let mut ids = std::collections::HashSet::new();
+        for window in windows {
+            complete = complete && cap_messaging_timeout(window, deadline, None);
+            if complete {
+                if let Some(id) = ax_get_window_id(window) {
+                    ids.insert(id);
+                    let (sheets, all_sheets) =
+                        super::exact_target::attached_sheet_ids(window, Some(deadline));
+                    ids.extend(sheets);
+                    complete = all_sheets;
+                } else {
+                    complete = is_known_non_window(copy_string_attr(window, "AXRole").as_deref());
+                }
+            }
+            CFRelease(window as CFTypeRef);
         }
-        if core_foundation::base::CFGetTypeID(value) != CFArray::<CFTypeRef>::type_id() {
-            CFRelease(value);
-            return None;
-        }
-        let arr = CFArray::<CFTypeRef>::wrap_under_create_rule(value as _);
-        let ax_type_id = AXUIElementGetTypeID();
-        Some(
-            (0..arr.len())
-                .filter_map(|i| {
-                    let item = *arr.get(i)?;
-                    (core_foundation::base::CFGetTypeID(item) == ax_type_id)
-                        .then(|| ax_get_window_id(item as AXUIElementRef))
-                        .flatten()
-                })
-                .collect(),
-        )
+        complete.then_some(ids)
     }
+}
+
+/// Whether an `AXWindows` entry without a window id is no window at all.
+/// Finder lists its desktop there, as an `AXScrollArea`. An unreadable role
+/// leaves it open.
+fn is_known_non_window(role: Option<&str>) -> bool {
+    role.is_some_and(|role| role != "AXWindow")
 }
 
 /// AX messaging timeout for [`ax_window_ids_of_pid`], in seconds. Window
 /// enumeration calls it once per app, so a hung app must not stall it.
 const AX_WINDOW_IDS_TIMEOUT_SECONDS: f32 = 0.25;
+
+/// Wall-clock ceiling for reading the ids and sheets of all of an app's
+/// windows in [`ax_window_ids_of_pid`]. Past it the answer is "unknown".
+const AX_WINDOW_IDS_DEADLINE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Highest AX element id probed when looking for an off-Space window.
 /// Window elements are allocated early in an app's lifetime (Calculator's
@@ -1286,7 +1294,7 @@ fn remote_token_bytes(pid: i32, element_id: u64) -> [u8; 20] {
 /// # Safety
 ///
 /// `element` must be a valid AX element.
-unsafe fn cap_messaging_timeout(
+pub(super) unsafe fn cap_messaging_timeout(
     element: AXUIElementRef,
     deadline: std::time::Instant,
     ceiling: Option<f32>,
@@ -1464,8 +1472,8 @@ unsafe fn copy_unlisted_space_window(
 /// app that stops answering cannot hold the lookup past it. Returns retained
 /// elements the caller must release; every rejected or duplicate element is
 /// released here. The flag is false when the set may be missing a window:
-/// `AXWindows` or `AXChildren` failed or timed out, or the deadline cut a
-/// read short. A caller counting siblings must treat that as unproven.
+/// a source failed or timed out, a window it exposes has no readable id, or
+/// the deadline cut a read short. A caller counting siblings must treat that as unproven.
 ///
 /// # Safety
 ///
@@ -1500,9 +1508,19 @@ pub unsafe fn copy_ax_window_union(
     if reader.is_null() {
         complete.set(false);
     }
+    // No value is an answer; a failed read is not.
+    let answered = |read: Result<AXUIElementRef, AXError>| {
+        if read
+            .as_ref()
+            .is_err_and(|e| !crate::events::is_absent_ax_error(*e))
+        {
+            complete.set(false);
+        }
+        read.ok()
+    };
     let read_app = |attribute: &str| {
         if !reader.is_null() && within_deadline(reader) {
-            copy_element_attr(reader, attribute)
+            answered(copy_element_attr_checked(reader, attribute))
         } else {
             None
         }
@@ -1513,9 +1531,8 @@ pub unsafe fn copy_ax_window_union(
         }
         match copy_children_checked(reader) {
             Ok(children) => children,
-            // No children is an answer; a timeout is not.
             Err(error) => {
-                if error == kAXErrorCannotComplete {
+                if !crate::events::is_absent_ax_error(error) {
                     complete.set(false);
                 }
                 Vec::new()
@@ -1525,7 +1542,7 @@ pub unsafe fn copy_ax_window_union(
     let focused_element_window = || {
         let element = read_app("AXFocusedUIElement")?;
         let window = if within_deadline(element) {
-            copy_element_attr(element, "AXWindow")
+            answered(copy_element_attr_checked(element, "AXWindow"))
         } else {
             None
         };
@@ -1538,11 +1555,17 @@ pub unsafe fn copy_ax_window_union(
         .chain(std::iter::once_with(|| read_app("AXMainWindow")).flatten())
         .chain(std::iter::once_with(focused_element_window).flatten());
     let exposed_window_id = |&element: &AXUIElementRef| {
-        let id = (within_deadline(element)
-            && copy_string_attr(element, "AXRole").as_deref() == Some("AXWindow")
-            && within_deadline(element))
-        .then(|| ax_get_window_id(element))
-        .flatten();
+        let role = within_deadline(element).then(|| copy_string_attr_checked(element, "AXRole"))?;
+        let failed = role
+            .as_ref()
+            .is_err_and(|e| !crate::events::is_absent_ax_error(*e));
+        let is_window = role.as_deref() == Ok("AXWindow");
+        let id = (is_window && within_deadline(element))
+            .then(|| ax_get_window_id(element))
+            .flatten();
+        if failed || (is_window && id.is_none()) {
+            complete.set(false);
+        }
         if id.is_some() {
             // Callers read attributes and subtrees through the element; give
             // it the system default timeout, as the remote-token probe does.
@@ -1734,6 +1757,13 @@ pub(crate) fn first_matching_window_in<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_listed_entry_known_not_to_be_a_window_may_lack_an_id() {
+        assert!(is_known_non_window(Some("AXScrollArea")));
+        assert!(!is_known_non_window(Some("AXWindow")));
+        assert!(!is_known_non_window(None));
+    }
 
     use crate::windows::WindowSpaceView;
     use core_foundation::{boolean::CFBoolean, number::CFNumber};

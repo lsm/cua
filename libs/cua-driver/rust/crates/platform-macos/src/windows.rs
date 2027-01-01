@@ -1001,6 +1001,7 @@ fn enumerate_windows(
             let space_ids = query.window_space_ids(window.window_id);
             let display_space_id = space_ids
                 .as_ref()
+                .filter(|ids| !ids.is_empty())
                 .and_then(|_| query.current_space_for_window(window.window_id));
             apply_window_space_metadata(window, space_ids, display_space_id);
         }
@@ -1077,7 +1078,8 @@ fn window_on_current_space(
     space_ids: Option<&[u64]>,
     current_space_id: Option<u64>,
 ) -> Option<bool> {
-    Some(space_ids?.contains(&current_space_id?))
+    let space_ids = space_ids.filter(|ids| !ids.is_empty())?;
+    Some(space_ids.contains(&current_space_id?))
 }
 
 fn get_bounds_num(
@@ -1112,30 +1114,38 @@ fn get_bounds_num(
 ///
 /// Returns `None` only when WindowServer has no record of the id at all —
 /// which is precisely the "closed or fabricated window_id" signal callers need.
-/// Whether `window` has the shape of an AppKit-internal helper window:
-/// WindowServer reports it off screen, untitled, and in no Space. Real
-/// windows that are minimized, hidden, or on another Space keep a Space or
-/// stay listed in `AXWindows`; these helpers have neither, so no AX tool can
-/// read, move, or focus them (issue #4525).
-fn may_be_ax_less_helper(window: &WindowInfo) -> bool {
+/// Whether `window` may be a surface no AX tool can read, move, or focus: an
+/// AppKit-internal helper (issue #4525), or a closed window WindowServer still
+/// lists. A closed window can keep its title and its place on the current
+/// Space. A minimized or hidden window there stays listed in Accessibility. A
+/// window on another Space does not, so it never qualifies, and neither does one
+/// whose Spaces could not be read. Behind the lock
+/// screen every app lists no windows, so only the helper shape qualifies.
+fn may_be_ax_less(window: &WindowInfo, locked: bool) -> bool {
+    let spaceless = window.space_ids.as_ref().is_some_and(Vec::is_empty);
     !window.is_on_screen
-        && window.title.trim().is_empty()
-        && window.space_ids.as_ref().is_none_or(Vec::is_empty)
+        && if locked {
+            spaceless && window.title.trim().is_empty()
+        } else {
+            spaceless || window.on_current_space == Some(true)
+        }
 }
 
-/// Drop helper-shaped windows that `pid`'s `AXWindows` does not list.
+/// Drop the windows [`may_be_ax_less`] doubts and `pid`'s Accessibility tree
+/// does not list.
 ///
-/// `ax_window_ids` is asked once per pid that owns a helper-shaped window.
+/// `ax_window_ids` is asked once per pid that owns such a window.
 /// When it returns `None` (no Accessibility trust, unresponsive app) every
 /// window of that pid is kept: an unreadable AX list proves nothing.
 pub(crate) fn retain_ax_reachable_with(
     windows: &mut Vec<WindowInfo>,
+    locked: bool,
     mut ax_window_ids: impl FnMut(i32) -> Option<std::collections::HashSet<u32>>,
 ) {
     let mut by_pid: std::collections::HashMap<i32, Option<std::collections::HashSet<u32>>> =
         std::collections::HashMap::new();
     windows.retain(|window| {
-        if !may_be_ax_less_helper(window) {
+        if !may_be_ax_less(window, locked) {
             return true;
         }
         by_pid
@@ -1146,7 +1156,7 @@ pub(crate) fn retain_ax_reachable_with(
     });
 }
 
-/// [`retain_ax_reachable_with`] against the live `AXWindows` of each app.
+/// [`retain_ax_reachable_with`] against the live Accessibility tree of each app.
 ///
 /// Only applies to an enumeration whose Space query worked
 /// (`current_space_id` is known): without it every window lacks Space
@@ -1154,7 +1164,12 @@ pub(crate) fn retain_ax_reachable_with(
 /// indistinguishable from a helper.
 pub(crate) fn retain_ax_reachable(windows: &mut Vec<WindowInfo>, current_space_id: Option<u64>) {
     if current_space_id.is_some() {
-        retain_ax_reachable_with(windows, crate::ax::bindings::ax_window_ids_of_pid);
+        let locked = crate::session::screen_locked();
+        retain_ax_reachable_with(windows, locked, |pid| {
+            let ids = crate::ax::bindings::ax_window_ids_of_pid(pid);
+            // The screen can lock during the reads, and the list is then empty.
+            ids.filter(|_| locked || !crate::session::screen_locked())
+        });
     }
 }
 
@@ -1189,6 +1204,7 @@ pub(crate) fn window_space_view_by_id(window_id: u32) -> Option<WindowSpaceView>
         let space_ids = query.window_space_ids(window_id);
         let display_space_id = space_ids
             .as_ref()
+            .filter(|ids| !ids.is_empty())
             .and_then(|_| query.current_space_for_window(window_id));
         window_on_current_space(space_ids.as_deref(), display_space_id)
     });
@@ -2255,7 +2271,7 @@ mod tests {
         WindowInfo {
             title: String::new(),
             is_on_screen: false,
-            space_ids: None,
+            space_ids: Some(Vec::new()),
             ..window(window_id, pid, "TextEdit")
         }
     }
@@ -2267,7 +2283,7 @@ mod tests {
         visible.title = "Untitled".into();
         let mut windows = vec![visible, helper(57, 3018), helper(55, 3018)];
         let mut asked = Vec::new();
-        retain_ax_reachable_with(&mut windows, |pid| {
+        retain_ax_reachable_with(&mut windows, false, |pid| {
             asked.push(pid);
             Some([58].into_iter().collect())
         });
@@ -2281,7 +2297,7 @@ mod tests {
     #[test]
     fn helper_shaped_windows_listed_in_ax_or_unreadable_are_kept() {
         let mut windows = vec![helper(57, 1), helper(70, 2)];
-        retain_ax_reachable_with(&mut windows, |pid| match pid {
+        retain_ax_reachable_with(&mut windows, false, |pid| match pid {
             1 => Some([57].into_iter().collect()),
             _ => None,
         });
@@ -2289,18 +2305,65 @@ mod tests {
     }
 
     #[test]
-    fn off_space_titled_and_on_screen_windows_never_query_ax() {
+    fn closed_windows_that_keep_a_title_or_the_current_space_are_dropped() {
+        // Safari leaves both shapes behind after Close Window.
+        let on_space = |id, title: &str| WindowInfo {
+            title: title.into(),
+            space_ids: Some(vec![1]),
+            current_space_id: Some(1),
+            on_current_space: Some(true),
+            ..helper(id, 9)
+        };
+        let titled = WindowInfo {
+            title: "Closed Page".into(),
+            ..helper(21, 9)
+        };
+        let mut windows = vec![
+            titled,
+            on_space(22, "Closed Page"),
+            on_space(23, ""),
+            on_space(25, "Minimized"),
+            on_space(27, "Save"),
+        ];
+        // 25 is a live window and 27 a sheet: both stay in Accessibility.
+        retain_ax_reachable_with(&mut windows, false, |_| {
+            Some([25, 27].into_iter().collect())
+        });
+        assert_eq!(
+            windows.iter().map(|w| w.window_id).collect::<Vec<_>>(),
+            [25, 27]
+        );
+
+        // Behind the lock screen Accessibility lists nothing, so only the
+        // untitled helper goes.
+        let mut locked = vec![on_space(25, "Minimized"), on_space(23, ""), helper(30, 9)];
+        retain_ax_reachable_with(&mut locked, true, |_| Some(Default::default()));
+        assert_eq!(
+            locked.iter().map(|w| w.window_id).collect::<Vec<_>>(),
+            [25, 23]
+        );
+    }
+
+    #[test]
+    fn off_space_unresolved_and_on_screen_windows_never_query_ax() {
         let mut off_space = helper(1, 9);
         off_space.space_ids = Some(vec![4]);
-        let mut titled = helper(2, 9);
-        titled.title = "Notes".into();
+        off_space.on_current_space = Some(false);
+        let mut unresolved = helper(2, 9);
+        unresolved.space_ids = Some(vec![7]);
+        unresolved.on_current_space = None;
+        let unread = WindowInfo {
+            title: "Elsewhere".into(),
+            space_ids: None,
+            ..helper(4, 9)
+        };
         let on_screen = WindowInfo {
             is_on_screen: true,
             ..helper(3, 9)
         };
-        let mut windows = vec![off_space, titled, on_screen];
-        retain_ax_reachable_with(&mut windows, |_| panic!("AX must not be read"));
-        assert_eq!(windows.len(), 3);
+        let mut windows = vec![off_space, unresolved, unread, on_screen];
+        retain_ax_reachable_with(&mut windows, false, |_| panic!("AX must not be read"));
+        assert_eq!(windows.len(), 4);
     }
 
     /// Issue #2237: TextEdit's Open panel is a layer-0 CGWindow owned by

@@ -970,7 +970,8 @@ impl SpaceQuery {
         self.current_space_id
     }
 
-    /// Return every Space containing `window_id`.
+    /// Return every Space containing `window_id`, none for a window in no
+    /// Space. `None` means the lookup failed.
     pub(crate) fn window_space_ids(&self, window_id: u32) -> Option<Vec<u64>> {
         use core_foundation::{
             array::CFArray,
@@ -1008,7 +1009,7 @@ impl SpaceQuery {
             }
         }
 
-        (!space_ids.is_empty()).then_some(space_ids)
+        Some(space_ids)
     }
 
     /// Return the active Space on the display WindowServer associates with
