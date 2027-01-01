@@ -1211,11 +1211,13 @@ pub fn ax_error_name(error: AXError) -> &'static str {
     }
 }
 
-/// CGWindowIDs of `pid`'s `AXWindows`, or `None` when that list cannot be
-/// read: the process is not trusted for Accessibility, the app does not
-/// answer within a short timeout, or AX reports an error. `None` means
-/// "unknown", never "no windows", so callers must not treat it as proof that a
-/// window lacks an AX counterpart.
+/// CGWindowIDs of `pid`'s windows (see [`copy_ax_window_union`]) and of the
+/// sheets attached to them, or `None` when `AXWindows` cannot be read: the
+/// process is not trusted for Accessibility, the app does not answer within a
+/// short timeout, or AX reports an error. `None` means "unknown", never "no
+/// windows", so callers must not treat it as proof that a window lacks an AX
+/// counterpart. Some helper apps answer `AXWindows` but not `AXChildren`, and
+/// Finder's desktop has no window id; neither makes the answer unknown.
 pub fn ax_window_ids_of_pid(pid: i32) -> Option<std::collections::HashSet<u32>> {
     unsafe {
         if !AXIsProcessTrusted() {
@@ -1226,29 +1228,21 @@ pub fn ax_window_ids_of_pid(pid: i32) -> Option<std::collections::HashSet<u32>> 
             return None;
         }
         AXUIElementSetMessagingTimeout(app, AX_WINDOW_IDS_TIMEOUT_SECONDS);
-        let attr = CFStr::new("AXWindows");
-        let mut value: CFTypeRef = std::ptr::null();
-        let err = AXUIElementCopyAttributeValue(app, attr.as_concrete_TypeRef(), &mut value);
+        let listed = copy_ax_windows_or_error(app);
+        let windows = listed.map(|mut windows| {
+            windows.extend(copy_ax_window_union(app, pid, None).0);
+            windows
+        });
         CFRelease(app as CFTypeRef);
-        if err != kAXErrorSuccess || value.is_null() {
-            return None;
+        let mut ids = std::collections::HashSet::new();
+        for window in windows.ok()? {
+            AXUIElementSetMessagingTimeout(window, AX_WINDOW_IDS_TIMEOUT_SECONDS);
+            if ax_get_window_id(window).is_some_and(|id| ids.insert(id)) {
+                ids.extend(super::exact_target::attached_sheet_ids(window));
+            }
+            CFRelease(window as CFTypeRef);
         }
-        if core_foundation::base::CFGetTypeID(value) != CFArray::<CFTypeRef>::type_id() {
-            CFRelease(value);
-            return None;
-        }
-        let arr = CFArray::<CFTypeRef>::wrap_under_create_rule(value as _);
-        let ax_type_id = AXUIElementGetTypeID();
-        Some(
-            (0..arr.len())
-                .filter_map(|i| {
-                    let item = *arr.get(i)?;
-                    (core_foundation::base::CFGetTypeID(item) == ax_type_id)
-                        .then(|| ax_get_window_id(item as AXUIElementRef))
-                        .flatten()
-                })
-                .collect(),
-        )
+        Some(ids)
     }
 }
 

@@ -1112,20 +1112,21 @@ fn get_bounds_num(
 ///
 /// Returns `None` only when WindowServer has no record of the id at all —
 /// which is precisely the "closed or fabricated window_id" signal callers need.
-/// Whether `window` has the shape of an AppKit-internal helper window:
-/// WindowServer reports it off screen, untitled, and in no Space. Real
-/// windows that are minimized, hidden, or on another Space keep a Space or
-/// stay listed in `AXWindows`; these helpers have neither, so no AX tool can
-/// read, move, or focus them (issue #4525).
-fn may_be_ax_less_helper(window: &WindowInfo) -> bool {
+/// Whether `window` may be a surface no AX tool can read, move, or focus: an
+/// AppKit-internal helper (issue #4525), or a closed window WindowServer still
+/// lists. A closed window can keep its title and its place on the current
+/// Space. A minimized or hidden window there stays listed in Accessibility. A
+/// window on another Space does not, so it never qualifies.
+fn may_be_ax_less(window: &WindowInfo) -> bool {
     !window.is_on_screen
-        && window.title.trim().is_empty()
-        && window.space_ids.as_ref().is_none_or(Vec::is_empty)
+        && (window.space_ids.as_ref().is_none_or(Vec::is_empty)
+            || window.on_current_space == Some(true))
 }
 
-/// Drop helper-shaped windows that `pid`'s `AXWindows` does not list.
+/// Drop the windows [`may_be_ax_less`] doubts and `pid`'s Accessibility tree
+/// does not list.
 ///
-/// `ax_window_ids` is asked once per pid that owns a helper-shaped window.
+/// `ax_window_ids` is asked once per pid that owns such a window.
 /// When it returns `None` (no Accessibility trust, unresponsive app) every
 /// window of that pid is kept: an unreadable AX list proves nothing.
 pub(crate) fn retain_ax_reachable_with(
@@ -1135,7 +1136,7 @@ pub(crate) fn retain_ax_reachable_with(
     let mut by_pid: std::collections::HashMap<i32, Option<std::collections::HashSet<u32>>> =
         std::collections::HashMap::new();
     windows.retain(|window| {
-        if !may_be_ax_less_helper(window) {
+        if !may_be_ax_less(window) {
             return true;
         }
         by_pid
@@ -1146,7 +1147,7 @@ pub(crate) fn retain_ax_reachable_with(
     });
 }
 
-/// [`retain_ax_reachable_with`] against the live `AXWindows` of each app.
+/// [`retain_ax_reachable_with`] against the live Accessibility tree of each app.
 ///
 /// Only applies to an enumeration whose Space query worked
 /// (`current_space_id` is known): without it every window lacks Space
