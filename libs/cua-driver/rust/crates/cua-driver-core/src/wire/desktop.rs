@@ -931,79 +931,74 @@ impl Operation {
                     Macos => "New value, coerced to the element's type.",
                 })},
             }),
-            Window => {
-                let mut properties = json!({
-                    "session": schema::session_schema(),
-                    "pid": {"type": "integer", "description": (match platform {
-                        Linux => "Process ID that owns the window.",
-                        Windows => "Process ID from `list_apps`.",
-                        Macos => "Target process ID.",
-                    })},
-                    "window_id": {"type": "integer", "description": (match platform {
-                        Linux => "ID from list_windows or popup.window_id from a click. Defaults to the open popup, \
-                            then the focused, active or largest window of pid.",
-                        Windows => "HWND of the target window. Must belong to `pid`. Enumerate via `list_windows` \
-                            or read from `launch_app`'s `windows` array.",
-                        Macos => "Target window ID from list_windows.",
-                    })},
-                    "include_accessibility_tree": {"type": "boolean",
-                        "description": "Default true. False returns only the screenshot and window metadata, \
-                        preserving existing tokens. At least one of tree or screenshot is required."},
-                    "include_screenshot": {"type": "boolean", "description": (match platform {
-                        Linux | Windows => "Default true. False returns the tree only.",
-                        Macos => "Default true. False returns the tree only. screenshot_out_file still forces capture.",
-                    })},
-                    "screenshot_out_file": {"type": "string", "description": (match platform {
-                        Linux => "When set, write the screenshot (PNG, or JPEG with screenshot_format:\"jpeg\") to \
-                            this file path (~ expanded) instead of embedding base64 in the response. The structured output carries screenshot_file_path instead.",
-                        Windows => "When set, write the screenshot (PNG, or JPEG with screenshot_format:\"jpeg\") to \
-                            this file path instead of embedding base64 in the response. The structured output will contain `screenshot_file_path` instead.",
-                        Macos => "When set, write the screenshot (PNG, or JPEG with screenshot_format:\"jpeg\") to \
-                            this file path (~ expanded) instead of embedding base64 in the response. The structured \
-                            output will contain screenshot_file_path instead.",
-                    })},
-                    "query": {"type": "string", "description": "Case-insensitive substring (a|b for either). \
-                        Returns matching rows and ancestors with original indices. Compare returned_element_count \
-                        and total_element_count."},
-                    "max_elements": (match platform {
-                        Linux | Windows => json!({"type": "integer", "minimum": 1,
-                            "description": "Walk limit (default 250 or saved setting, 5000 with full_output). With \
-                            query, limits matching rows instead (default 5000). timeout_ms bounds the search."}),
-                        Macos => json!({"type": "integer", "minimum": 1,
-                            "description": "Walk limit (default 250 or saved setting, 2000 with full_output). With \
-                            query, limits matching rows instead (default 2000). timeout_ms bounds the search."}),
-                    }),
-                    "max_depth": (match platform {
-                        Linux => json!({"type": "integer", "minimum": 1,
-                            "description": "AT-SPI depth excluding anonymous wrappers. Uncapped unless a default is \
-                            saved for reads without query or full_output."}),
-                        Windows => json!({"type": "integer", "minimum": 1,
-                            "description": "UIA depth excluding anonymous Group/Pane/Custom wrappers. Raw depth \
-                            capped at 25. Saved default applies without query or full_output."}),
-                        Macos => json!({"type": "integer", "minimum": 1,
-                            "description": "Cap on walk depth. Default 25, or the saved get_window_state.max_depth \
-                            (25 with query or full_output:true)."}),
-                    }),
-                    "timeout_ms": schema::timeout_ms_schema(),
-                    "max_image_dimension": {"type": "integer", "minimum": 0,
-                        "description": "Override the screenshot long-edge limit in pixels. 0 gives native resolution."},
-                    "screenshot_format": screenshot_format_schema(),
-                    "screenshot_quality": screenshot_quality_schema(),
-                });
-                if platform == Macos {
-                    properties["locate"] = json!({
-                        "type": "object",
-                        "description": "Find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone.",
-                        "required": ["element_token"],
-                        "additionalProperties": false,
-                        "properties": {
-                            "element_token": {"type": "string", "description": "Full token from the source snapshot."},
-                            "session": {"type": "string", "description": "Session of the source read. Omit if it had no session label."}
-                        }
-                    });
-                }
-                properties
-            }
+            Window => json!({
+                "session": schema::session_schema(),
+                "pid": {"type": "integer", "description": (match platform {
+                    Linux => "Process ID that owns the window.",
+                    Windows => "Process ID from `list_apps`.",
+                    Macos => "Target process ID.",
+                })},
+                "window_id": {"type": "integer", "description": (match platform {
+                    Linux => "ID from list_windows or popup.window_id from a click. Defaults to the open popup, \
+                        then the focused, active or largest window of pid.",
+                    Windows => "HWND of the target window. Must belong to `pid`. Enumerate via `list_windows` \
+                        or read from `launch_app`'s `windows` array.",
+                    Macos => "Target window ID from list_windows.",
+                })},
+                "include_accessibility_tree": {"type": "boolean",
+                    "description": "Default true. False returns only the screenshot and window metadata, \
+                    preserving existing tokens. At least one of tree or screenshot is required."},
+                "include_screenshot": {"type": "boolean", "description": (match platform {
+                    Linux | Windows => "Default true. False returns the tree only.",
+                    Macos => "Default true. False returns the tree only. screenshot_out_file still forces capture.",
+                })},
+                "screenshot_out_file": {"type": "string", "description": (match platform {
+                    Linux => "When set, write the screenshot (PNG, or JPEG with screenshot_format:\"jpeg\") to \
+                        this file path (~ expanded) instead of embedding base64 in the response. The structured output carries screenshot_file_path instead.",
+                    Windows => "When set, write the screenshot (PNG, or JPEG with screenshot_format:\"jpeg\") to \
+                        this file path instead of embedding base64 in the response. The structured output will contain `screenshot_file_path` instead.",
+                    Macos => "When set, write the screenshot (PNG, or JPEG with screenshot_format:\"jpeg\") to \
+                        this file path (~ expanded) instead of embedding base64 in the response. The structured \
+                        output will contain screenshot_file_path instead.",
+                })},
+                "query": {"type": "string", "description": "Case-insensitive substring (a|b for either). \
+                    Returns matching rows and ancestors with original indices. Compare returned_element_count \
+                    and total_element_count."},
+                "max_elements": (match platform {
+                    Linux | Windows => json!({"type": "integer", "minimum": 1,
+                        "description": "Walk limit (default 250 or saved setting, 5000 with full_output). With \
+                        query, limits matching rows instead (default 5000). timeout_ms bounds the search."}),
+                    Macos => json!({"type": "integer", "minimum": 1,
+                        "description": "Walk limit (default 250 or saved setting, 2000 with full_output). With \
+                        query, limits matching rows instead (default 2000). timeout_ms bounds the search."}),
+                }),
+                "max_depth": (match platform {
+                    Linux => json!({"type": "integer", "minimum": 1,
+                        "description": "AT-SPI depth excluding anonymous wrappers. Uncapped unless a default is \
+                        saved for reads without query or full_output."}),
+                    Windows => json!({"type": "integer", "minimum": 1,
+                        "description": "UIA depth excluding anonymous Group/Pane/Custom wrappers. Raw depth \
+                        capped at 25. Saved default applies without query or full_output."}),
+                    Macos => json!({"type": "integer", "minimum": 1,
+                        "description": "Cap on walk depth. Default 25, or the saved get_window_state.max_depth \
+                        (25 with query or full_output:true)."}),
+                }),
+                "timeout_ms": schema::timeout_ms_schema(),
+                "max_image_dimension": {"type": "integer", "minimum": 0,
+                    "description": "Override the screenshot long-edge limit in pixels. 0 gives native resolution."},
+                "screenshot_format": screenshot_format_schema(),
+                "screenshot_quality": screenshot_quality_schema(),
+                "locate": {
+                    "type": "object",
+                    "description": "macOS only: find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone.",
+                    "required": ["element_token"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "element_token": {"type": "string", "description": "Full token from the source snapshot."},
+                        "session": {"type": "string", "description": "Session of the source read. Omit if it had no session label."}
+                    }
+                },
+            }),
             Desktop => json!({
                 "display_id": super::selector_schema(self.name(), "display_id").expect("desktop selector"),
                 "session": schema::session_schema(),

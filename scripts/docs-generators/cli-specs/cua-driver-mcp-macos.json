@@ -144,7 +144,7 @@
      },
      "locate": {
       "additionalProperties": false,
-      "description": "Find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone.",
+      "description": "macOS only: find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone.",
       "properties": {
        "element_token": {
         "description": "Full token from the source snapshot.",

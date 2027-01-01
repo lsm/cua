@@ -439,9 +439,6 @@ For app_unresponsive wait and read again. For screen_locked wake and unlock the 
 | --- | --- | --- | --- |
 | <span id="get_window_state--macos--capture_timeout_ms"></span>`capture_timeout_ms` | `integer` | `5000` | Unified screenshot capture deadline in ms covering every capture backend (default 5000, allowed 500-30000). On expiry the accessibility tree is returned without an image (screenshot_error.code "capture_unavailable", capture_timed_out: true). Range: 500 to 30000. |
 | <span id="get_window_state--macos--include_screenshot"></span>`include_screenshot` | `boolean` |  | Default true. False returns the tree only. screenshot_out_file still forces capture. |
-| <span id="get_window_state--macos--locate"></span>`locate` | `object` |  | Find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone. |
-| <span id="get_window_state--macos--locate-element_token"></span>`locate.element_token` | `string` |  | Full token from the source snapshot. |
-| <span id="get_window_state--macos--locate-session"></span>`locate.session` | `string` |  | Session of the source read. Omit if it had no session label. |
 | <span id="get_window_state--macos--max_depth"></span>`max_depth` | `integer` |  | Cap on walk depth. Default 25, or the saved get_window_state.max_depth (25 with query or full_output:true). Minimum: 1. |
 | <span id="get_window_state--macos--max_elements"></span>`max_elements` | `integer` |  | Walk limit (default 250 or saved setting, 2000 with full_output). With query, limits matching rows instead (default 2000). timeout_ms bounds the search. Minimum: 1. |
 | <span id="get_window_state--macos--pid"></span>`pid` | `integer` | required | Target process ID. |
@@ -505,6 +502,9 @@ Cross-check the image. Click in delivered screenshot pixels (centre of screensho
 | <span id="get_window_state--display_only"></span>`display_only` | `boolean` |  | Default false. With include_accessibility_tree:false, returns pixels for display without registering an action capture or replacing the agent snapshot. The image cannot ground input actions. |
 | <span id="get_window_state--full_output"></span>`full_output` | `boolean` |  | Both trees, all metadata, uncut text and platform walk limits unless overridden. Incompatible with since. Default false. |
 | <span id="get_window_state--include_accessibility_tree"></span>`include_accessibility_tree` | `boolean` |  | Default true. False returns only the screenshot and window metadata, preserving existing tokens. At least one of tree or screenshot is required. |
+| <span id="get_window_state--locate"></span>`locate` | `object` |  | macOS only: find a cached element in this walk. In the structured response, located is its walk_order, or absent if the element or source snapshot is gone. |
+| <span id="get_window_state--locate-element_token"></span>`locate.element_token` | `string` |  | Full token from the source snapshot. |
+| <span id="get_window_state--locate-session"></span>`locate.session` | `string` |  | Session of the source read. Omit if it had no session label. |
 | <span id="get_window_state--max_image_dimension"></span>`max_image_dimension` | `integer` |  | Override the screenshot long-edge limit in pixels. 0 gives native resolution. Minimum: 0. |
 | <span id="get_window_state--query"></span>`query` | `string` |  | Case-insensitive substring (a\|b for either). Returns matching rows and ancestors with original indices. Compare returned_element_count and total_element_count. |
 | <span id="get_window_state--region"></span>`region` | `object` |  | Crop at native resolution before applying the image cap. Coordinates count full capture pixels, or pixels in the supplied capture_id or coordinate_space. |
