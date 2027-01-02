@@ -490,3 +490,22 @@ fn click_defers_window_cache_invalidation_only_for_background_window_pixels() {
         }
     }
 }
+
+#[test]
+fn only_a_click_without_an_accessibility_action_aims_at_the_centre() {
+    let offers = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(!aims_at_center(false, "press", &offers(&["AXPress"])));
+    assert!(!aims_at_center(
+        false,
+        "show_menu",
+        &offers(&["AXShowMenu"])
+    ));
+    assert!(aims_at_center(false, "press", &offers(&["AXShowMenu"])));
+    assert!(aims_at_center(false, "press", &[]));
+    assert!(aims_at_center(true, "press", &offers(&["AXPress"])));
+}

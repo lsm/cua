@@ -295,14 +295,44 @@ pub(super) fn needs_pointer(button: &str, count: usize, actions: &[String]) -> b
     }
 }
 
+/// Whether the click may go to the element's centre, because no accessibility action makes it.
+pub(super) fn aims_at_center(by_pointer: bool, action: &str, actions: &[String]) -> bool {
+    by_pointer
+        || crate::input::ax_actions::map_action(action)
+            .is_ok_and(|action| !actions.iter().any(|offered| offered == action))
+}
+
 impl ElementClick {
+    /// Scroll the element into view when its centre is scrolled out or clipped, and read it again.
+    /// A pointer click is refused when the centre still does not show: it would land elsewhere.
+    fn revealed(&self, target: ClickTarget, by_pointer: bool) -> Result<ClickTarget, Refusal> {
+        let element = self.element.as_ptr() as AXUIElementRef;
+        let shows = |target: &ClickTarget| {
+            let center = target.frame.and_then(finite_screen_center);
+            let window = pixel_target_window_id(self.wid, unsafe {
+                crate::ax::exact_target::element_window_id(element)
+            });
+            unsafe { resolve_live_link_point(element, "the element", window, center) }.map(drop)
+        };
+        if !shows(&target).is_err_and(|hidden| hidden.is(RefusalCode::ElementNotVisible)) {
+            return Ok(target);
+        }
+        Dispatch::current().check()?;
+        let _ = unsafe { crate::os::scroll::scrolled_into_view(element, Some(self.wid)) };
+        let target = self.element.click_target().ok_or_else(identity_changed)?;
+        match shows(&target) {
+            Err(hidden) if by_pointer && hidden.is(RefusalCode::ElementNotVisible) => Err(hidden),
+            _ => Ok(target),
+        }
+    }
+
     /// Prove the element, pick one actuator for it, and admit that. Blocks.
     pub(super) fn admit(mut self) -> Result<Admitted, Refusal> {
         let (pid, wid, idx) = (self.pid, self.wid, self.idx);
         let foreground = self.mode.is_foreground();
         let ptr = self.element.as_ptr();
         let element = ptr as AXUIElementRef;
-        let target = self.element.click_target().ok_or_else(identity_changed)?;
+        let mut target = self.element.click_target().ok_or_else(identity_changed)?;
         crate::security_prompt::prove_press(self.prompt, pid, element)?;
         // A failed AXOpen never retries through a differently gated pointer.
         let by_pointer = needs_pointer(&self.button, self.count, &target.actions);
@@ -321,6 +351,9 @@ impl ElementClick {
         } else {
             Some(decide_window(wid, gate_action)?)
         };
+        if aims_at_center(by_pointer, &self.action, &target.actions) {
+            target = self.revealed(target, by_pointer)?;
+        }
         let center = target
             .frame
             .and_then(crate::ax::bindings::finite_screen_center);
