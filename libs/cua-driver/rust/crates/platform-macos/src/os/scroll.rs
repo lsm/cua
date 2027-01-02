@@ -465,7 +465,10 @@ async fn press_scroll_keys(
 }
 
 /// Bring an element into view and aim at the part of it that shows.
-unsafe fn scrolled_into_view(element: AXUIElementRef, window: Option<u32>) -> Option<Aim> {
+pub(super) unsafe fn scrolled_into_view(
+    element: AXUIElementRef,
+    window: Option<u32>,
+) -> Option<Aim> {
     let read = || unsafe { element_screen_rect(element) };
     let before = read();
     let scrolled = perform_action(element, "AXScrollToVisible") == kAXErrorSuccess;

@@ -862,14 +862,30 @@ impl<S: SnapshotPayload> Observations<S> {
         )
     }
 
+    /// Ask this session's reads, then those of the other sessions of its driver: a snapshot id
+    /// names one read, whichever session made it.
+    fn in_driver<T>(&self, look: impl Fn(&Self) -> Option<T>) -> Option<T> {
+        let driver = |scope: &str| scope.split_once(':').map(|(driver, _)| driver.to_owned());
+        look(self).or_else(|| {
+            let own = driver(&self.runtime_scope)?;
+            live_stores()
+                .into_iter()
+                .filter_map(downcast::<S>)
+                .filter(|store| driver(&store.runtime_scope).as_ref() == Some(&own))
+                .find_map(|store| look(&store))
+        })
+    }
+
     /// The element a full token names, while its read of this window is live.
     pub(crate) fn retained(&self, pid: i32, window_id: u64, token: &str) -> Option<S::Element> {
         let (id, row) = parse_token(token)?;
-        let state = self.state();
-        let (_, rows) = state
-            .live(id)
-            .filter(|(read, _)| (read.pid, read.window_id) == (pid, window_id))?;
-        rows.retain(row)
+        self.in_driver(|store| {
+            let state = store.state();
+            let (_, rows) = state
+                .live(id)
+                .filter(|(read, _)| (read.pid, read.window_id) == (pid, window_id))?;
+            rows.retain(row)
+        })
     }
 
     pub(crate) fn locate_token(
@@ -1077,9 +1093,11 @@ impl<S: SnapshotPayload> ReadLog for Observations<S> {
     }
 
     fn text(&self, snapshot: u32) -> Option<ReadText> {
-        let state = self.state();
-        let text = state.reads.get(&snapshot)?.text.as_ref()?;
-        text.fresh().then(|| text.clone())
+        self.in_driver(|store| {
+            let state = store.state();
+            let text = state.reads.get(&snapshot)?.text.as_ref()?;
+            text.fresh().then(|| text.clone())
+        })
     }
 
     fn latest_text(&self, window: (i32, u64), view: &ViewKey, except: Option<u32>) -> Option<u32> {

@@ -1447,6 +1447,38 @@ resources:
         assert!(session::is_session_ending(id));
         assert!(session::is_session_ended(id));
     }
+    #[test]
+    fn a_snapshot_id_names_its_read_from_any_session_of_its_driver() {
+        use crate::{
+            observations::ReadLog, snapshot_test_support::Payload, window_state_view::ViewKey,
+        };
+        let driver = Arc::new(Driver::new(Fake::default(), Default::default()));
+        let reader = driver.session(Default::default());
+        let checker = driver.session(Default::default());
+        let other = Arc::new(Driver::new(Fake::default(), Default::default()));
+        let stranger = other.session(Default::default());
+        let id = reader.snapshots.rows.publish(1, 2, Payload(vec![7, 8]));
+        let view = ViewKey {
+            query: None,
+            max_elements: 16,
+            max_depth: None,
+        };
+        reader
+            .snapshots
+            .rows
+            .remember_text(id, (1, 2), &view, "- [0] row");
+        let token = crate::element_token::token_for(id, 1);
+        let seen = |session: &Session<Fake>, window| {
+            let rows = &session.snapshots.rows;
+            (rows.retained(1, window, &token), rows.text(id).is_some())
+        };
+        assert_eq!(seen(&checker, 2), (Some(8), true));
+        assert_eq!(seen(&checker, 3).0, None);
+        assert_eq!(seen(&stranger, 2), (None, false));
+        reader.end();
+        assert_eq!(seen(&checker, 2), (None, false));
+    }
+
     #[tokio::test]
     async fn end_waits_for_last_call_then_retires_only_its_snapshots() {
         let driver = Arc::new(Driver::new(Fake::default(), Default::default()));
